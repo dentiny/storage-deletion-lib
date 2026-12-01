@@ -116,6 +116,8 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
         fs::create_dir_all(path.parent().unwrap()).await?;
         fs::write(path, b"data").await?;
     }
+    #[cfg(unix)]
+    fs::symlink("sub", root.join("target/latest")).await?;
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
     let failed = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
