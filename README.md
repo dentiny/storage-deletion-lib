@@ -33,18 +33,18 @@ cargo publish -p storage-deletion-cli
 Pass a configured OpenDAL `Operator` and a folder relative to its root:
 
 ```rust
-use storage_deletion_lib::{FileLister, ListOptions, Result, S3DeleteOptions, S3DeletionHandler};
+use storage_deletion_lib::{FileLister, Handler, ListOptions, Result, S3DeleteOptions, S3DeletionHandler};
 
 async fn delete(operator: opendal::Operator) -> Result<()> {
     let handler = S3DeletionHandler::new(operator.clone(), S3DeleteOptions {
         batch_size: 512,
         ..Default::default()
     })?;
-    let mut files = FileLister::new(operator, "logs", ListOptions {
+    let files = FileLister::new(operator, "logs", ListOptions {
         glob: Some("**/*.log".into()),
         ..Default::default()
     }).await?;
-    files.handle(&handler, 4).await
+    handler.handle(files.into_queue()).await
 }
 ```
 
@@ -53,32 +53,38 @@ files; `*` matches one path component and `**` includes nested files.
 `backend_page_size` defaults to 1024 and is a hint for OpenDAL's backend requests.
 Ordering, continuation, path normalization, and symlink behavior follow OpenDAL.
 
-Handlers receive operator-relative paths, including the selected folder:
+Each directory is listed non-recursively in its own Tokio task. Discovered
+subdirectories are dispatched as task slots become available. `list_concurrency`
+defaults to 1024; `queue_size` defaults to 1024 and bounds files waiting for the
+handler. Both are tunable and must be positive. Directory discovery uses a
+separate pending-path queue so file backpressure cannot deadlock task dispatch.
+The first glob component prunes unrelated top-level directories when possible.
+
+The CLI exposes these as `--list-concurrency` and `--queue-size`, independently
+of deletion `--concurrency`. Ensure the process file-descriptor limit has room
+for the chosen directory concurrency, or use a lower list concurrency.
+
+Handlers consume one `FileQueue` containing operator-relative paths and sizes:
 
 - `S3DeletionHandler`: tunable `batch_size`, default 1000, valid from 1 to
-  `S3DeleteOptions::MAX_BATCH_SIZE`. Background workers send up to `concurrency`
-  batches at once (default 4), with a bounded `queue_size` (default 1024).
-- `FsDeletionHandler`: tunable `queue_size` (default 1024) and `concurrency`
-  (default 16). A background worker consumes the queue and deletes files in
-  parallel. Queue capacity and concurrency must be positive for both backends.
+  `S3DeleteOptions::MAX_BATCH_SIZE`. Processes up to `concurrency` batches at
+  once (default 4); queue EOF flushes the final partial batch.
+- `FsDeletionHandler`: individual deletes with tunable `concurrency` (default 16).
 - `LogHandler::new("/tmp/selected.txt").await?`: dry run, writing raw paths one
   per line through `tokio::fs`. Creates or truncates the file; keep it outside
   the selected folder.
-- `MixedHandler::new(vec![Box::new(logger), Box::new(deletion)])`: calls handlers
-  in vector order for each path; buffered I/O can finish later.
+- `MixedHandler::new(vec![Box::new(logger), Box::new(deletion)])`: fans each file
+  out to bounded child queues in vector order; children consume independently.
 
-`FileLister::handle()` calls `finish()` after processing, including on errors,
-to drain remaining paths and return deletion errors. Direct handler users must
-call `finish()` themselves. Directories are preserved; file order is unspecified.
-`handle()` only enqueues paths, waiting when the queue is full. Construct deletion
-handlers inside a Tokio runtime. `finish()` closes the queue, flushes the last
-partial S3 batch and waits for background work; create a new handler for another
-run. Dropping a handler aborts its worker. Errors and cancellation can leave
-partial work without rollback.
+`handler.handle(files.into_queue()).await` waits for queue consumption and all
+handler work. `files.handle(&handler).await` is equivalent. Queue closure means
+all directory tasks are done; there is no separate `finish()` call. Dropping
+the queue cancels outstanding list tasks. Directories are preserved and directory
+symlinks are not traversed. Errors or cancellation can leave partial work without
+rollback. Output order is unspecified.
 
 Listing metadata supplies `SelectedFile::size` in bytes, without extra per-file
-stat requests for FS or S3. Handlers accept `&SelectedFile`, including an
-operator-relative path and its listed size. After `finish()`, call
+stat requests for FS or S3. After queue consumption, call
 `handler.summary().await` to get file counts and total bytes for completed work.
 The log handler counts successful writes; deletion handlers count confirmed
 successful operations. S3 counts only fully successful batches, so partial
@@ -100,7 +106,9 @@ Two integration tests cover real local FS and a loopback
 [s3s](https://github.com/s3s-project/s3s) service. They check recursion, glob
 selection, folder boundaries, S3 paging and batches, dry-run logs, FS queues,
 and final-flush errors without cloud credentials.
-One channel-based unit test checks background progress and queue backpressure.
+The fixtures use two directory task slots and a one-file queue to cover nested
+discovery with backpressure. The S3 fixture checks non-recursive delimiter
+requests and independent continuation tokens for each prefix.
 Local filesystem setup and cleanup use `tokio::fs`.
 
 ```sh

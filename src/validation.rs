@@ -17,18 +17,12 @@ impl S3DeleteOptions {
                 &format!("must not exceed {}", Self::MAX_BATCH_SIZE),
             ));
         }
-        if self.queue_size == 0 {
-            return Err(Error::invalid_option("queue_size"));
-        }
         validate_concurrency(self.concurrency)
     }
 }
 
 impl FsDeleteOptions {
     pub fn validate(&self) -> Result<()> {
-        if self.queue_size == 0 {
-            return Err(Error::invalid_option("queue_size"));
-        }
         validate_concurrency(self.concurrency)
     }
 }
@@ -38,6 +32,12 @@ impl ListOptions {
     pub fn validate(&self) -> Result<()> {
         if self.backend_page_size == 0 {
             return Err(Error::invalid_option("backend_page_size"));
+        }
+        if self.list_concurrency == 0 {
+            return Err(Error::invalid_option("list_concurrency"));
+        }
+        if self.queue_size == 0 {
+            return Err(Error::invalid_option("queue_size"));
         }
         Ok(())
     }

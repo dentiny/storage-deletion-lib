@@ -40,6 +40,9 @@ struct Args {
     backend_page_size: usize,
     #[arg(long, default_value_t = 1024)]
     queue_size: usize,
+    /// Maximum concurrent directory-list tasks.
+    #[arg(long, default_value_t = 1024)]
+    list_concurrency: usize,
     /// Background file or S3 batch deletion concurrency.
     #[arg(long, default_value_t = 16)]
     concurrency: usize,
@@ -82,12 +85,14 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     opendal::install_default();
     let operator = args.operator().await?;
-    let mut files = FileLister::new(
+    let files = FileLister::new(
         operator.clone(),
         &args.folder,
         ListOptions {
             glob: args.glob,
             backend_page_size: args.backend_page_size,
+            list_concurrency: args.list_concurrency,
+            queue_size: args.queue_size,
         },
     )
     .await?;
@@ -101,7 +106,6 @@ async fn main() -> Result<()> {
             Backend::Fs => Box::new(FsDeletionHandler::new(
                 operator,
                 FsDeleteOptions {
-                    queue_size: args.queue_size,
                     concurrency: args.concurrency,
                 },
             )?),
@@ -109,13 +113,12 @@ async fn main() -> Result<()> {
                 operator,
                 S3DeleteOptions {
                     batch_size: args.batch_size,
-                    queue_size: args.queue_size,
                     concurrency: args.concurrency,
                 },
             )?),
         }
     };
-    let result = files.handle(handler.as_ref(), 1).await;
+    let result = files.handle(handler.as_ref()).await;
     let mut stderr = tokio::io::stderr();
     for summary in handler.summary().await {
         stderr

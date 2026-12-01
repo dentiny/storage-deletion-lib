@@ -66,11 +66,8 @@ impl Error {
     #[track_caller]
     pub(crate) fn background_with_source(source: tokio::task::JoinError) -> Self {
         Self::Handler(
-            ErrorStruct::new(
-                "background deletion failed".to_owned(),
-                ErrorStatus::Permanent,
-            )
-            .with_source(source),
+            ErrorStruct::new("background task failed".to_owned(), ErrorStatus::Permanent)
+                .with_source(source),
         )
     }
 
