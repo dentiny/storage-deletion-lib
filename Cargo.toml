@@ -16,16 +16,16 @@ azblob = ["opendal/services-azblob", "opendal/http-transport-reqwest-rustls"]
 
 [dependencies]
 # Stream combinators for bounded listing and deletion concurrency; Tokio runs the futures.
-futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 # Match storage-relative paths without performing filesystem traversal.
-globset = "0.4.22"
+globset = "0.4"
 opendal = { version = "0.59.5", default-features = false, features = ["executors-tokio"] }
 # Serialize dry-run entries to JSONL without synchronous file I/O.
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.154"
-thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["fs", "io-util", "sync"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["fs", "io-util", "sync"] }
 
 [dev-dependencies]
 opendal = { version = "0.59.5", default-features = false, features = ["services-memory"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
