@@ -14,8 +14,11 @@ pub(super) struct SelectionGlob(dense::DFA<Vec<u32>>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DirectoryMatch {
+    /// No descendant can match.
     None,
+    /// Descendants still need individual matching.
     Possible,
+    /// Every descendant matches; children inherit this state.
     All,
 }
 
@@ -64,15 +67,18 @@ impl SelectionGlob {
     /// Requiring even empty/invalid-path suffixes is conservative: uncertainty
     /// keeps normal matching instead of selecting extra files.
     fn matches_all_extensions(&self, state: StateID) -> bool {
+        if !self.0.is_match_state(self.0.next_eoi_state(state)) {
+            return false;
+        }
         let mut seen = HashSet::from([state]);
         let mut pending = vec![state];
         while let Some(state) = pending.pop() {
-            if !self.0.is_match_state(self.0.next_eoi_state(state)) {
-                return false;
-            }
             for byte in u8::MIN..=u8::MAX {
                 let next = self.0.next_state(state, byte);
                 if seen.insert(next) {
+                    if !self.0.is_match_state(self.0.next_eoi_state(next)) {
+                        return false;
+                    }
                     pending.push(next);
                 }
             }
