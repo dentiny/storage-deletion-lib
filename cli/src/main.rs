@@ -7,6 +7,7 @@ use storage_deletion_lib::{
     FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions, LogHandler,
     S3DeleteOptions, S3DeletionHandler,
 };
+use tokio::io::AsyncWriteExt;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Backend {
@@ -114,7 +115,21 @@ async fn main() -> Result<()> {
             )?),
         }
     };
-    files.handle(handler.as_ref(), 1).await?;
+    let result = files.handle(handler.as_ref(), 1).await;
+    let mut stderr = tokio::io::stderr();
+    for summary in handler.summary().await {
+        stderr
+            .write_all(
+                format!(
+                    "{}: confirmed_files={} total_bytes={}\n",
+                    summary.handler, summary.files, summary.total_bytes
+                )
+                .as_bytes(),
+            )
+            .await?;
+    }
+    stderr.flush().await?;
+    result?;
     Ok(())
 }
 

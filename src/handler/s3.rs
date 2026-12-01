@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use futures::{StreamExt, TryStreamExt, stream};
 use opendal::Operator;
 
 use super::background::BackgroundQueue;
-use crate::{Error, Handler, Result};
+use super::stats::Stats;
+use crate::{Error, Handler, HandlerSummary, Result, SelectedFile};
 
 /// Options for S3 batch deletion.
 #[derive(Clone, Debug)]
@@ -34,12 +37,15 @@ impl Default for S3DeleteOptions {
 /// Use with an S3 operator. A single remaining path may use DeleteObject.
 pub struct S3DeletionHandler {
     queue: BackgroundQueue,
+    stats: Arc<Stats>,
 }
 
 impl S3DeletionHandler {
     /// Start the worker within a Tokio runtime.
     pub fn new(operator: Operator, options: S3DeleteOptions) -> Result<Self> {
         options.validate()?;
+        let stats = Arc::new(Stats::new("s3_delete"));
+        let worker_stats = stats.clone();
         Ok(Self {
             queue: BackgroundQueue::new(options.queue_size, move |receiver| async move {
                 stream::unfold(receiver, |mut receiver| async move {
@@ -49,24 +55,34 @@ impl S3DeletionHandler {
                 .map(Ok::<_, Error>)
                 .try_for_each_concurrent(options.concurrency, |batch| {
                     let operator = operator.clone();
+                    let stats = worker_stats.clone();
                     async move {
-                        operator.delete_iter(batch).await?;
+                        operator
+                            .delete_iter(batch.iter().map(|file| file.path.as_str()))
+                            .await?;
+                        stats.record(&batch).await;
                         Ok(())
                     }
                 })
                 .await
             }),
+            stats,
         })
     }
 }
 
 #[async_trait::async_trait]
 impl Handler for S3DeletionHandler {
-    async fn handle(&self, path: &str) -> Result<()> {
-        self.queue.handle(path).await
+    async fn handle(&self, file: &SelectedFile) -> Result<()> {
+        self.queue.handle(file).await
     }
 
     async fn finish(&self) -> Result<()> {
         self.queue.finish().await
+    }
+
+    /// Only fully successful batches count; failed batches may have partial effects.
+    async fn summary(&self) -> Vec<HandlerSummary> {
+        vec![self.stats.summary().await]
     }
 }

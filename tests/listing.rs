@@ -15,7 +15,7 @@ use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
 use storage_deletion_lib::{
     Error, FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions, LogHandler,
-    MixedHandler, S3DeleteOptions, S3DeletionHandler,
+    MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
 };
 use tokio::{
     fs,
@@ -83,12 +83,15 @@ async fn assert_handlers(
         Err(Error::InvalidOption(_))
     ));
     files.handle(&logger, 2).await?;
+    let summary = logger.summary().await;
+    assert_eq!((summary[0].files, summary[0].total_bytes), (4, 16));
     assert_eq!(logged_paths(log_path).await?, expected);
 
     // A dry run must leave the selected files available to next_file().
     let mut files = selected_files(operator.clone()).await?;
     let mut remaining = BTreeSet::new();
     while let Some(file) = files.next_file().await? {
+        assert_eq!(file.size, 4);
         assert!(remaining.insert(format!("target/{}", file.path)));
     }
     assert_eq!(remaining, expected);
@@ -96,6 +99,11 @@ async fn assert_handlers(
 
     let handler = MixedHandler::new(vec![Box::new(LogHandler::new(log_path).await?), deletion]);
     selected_files(operator).await?.handle(&handler, 2).await?;
+    let summaries = handler.summary().await;
+    assert_eq!(summaries.len(), 2);
+    for summary in summaries {
+        assert_eq!((summary.files, summary.total_bytes), (4, 16));
+    }
     assert_eq!(logged_paths(log_path).await?, expected);
     Ok(expected)
 }
@@ -111,8 +119,14 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
     let failed = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
-    failed.handle("target").await?;
+    failed
+        .handle(&SelectedFile {
+            path: "target".to_owned(),
+            size: 0,
+        })
+        .await?;
     assert!(matches!(failed.finish().await, Err(Error::Storage(_))));
+    assert_eq!(failed.summary().await[0].files, 0);
 
     let deleted = assert_handlers(
         operator.clone(),

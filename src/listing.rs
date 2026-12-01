@@ -27,8 +27,11 @@ impl Default for ListOptions {
 /// A file selected beneath the requested folder.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct SelectedFile {
-    /// Path relative to the selected folder.
+    /// Relative to the selected folder in listings, or the operator root
+    /// when passed to a handler.
     pub path: String,
+    /// File size in bytes, as reported by listing metadata.
+    pub size: u64,
 }
 
 /// Incremental file selection over one OpenDAL recursive lister.
@@ -79,10 +82,13 @@ impl FileLister {
         let result = stream::try_unfold(self, |listing| async move {
             Ok(listing.next_file().await?.map(|file| (file, listing)))
         })
-        .map_ok(|file| format!("{prefix}{}", file.path))
+        .map_ok(|mut file| {
+            file.path = format!("{prefix}{}", file.path);
+            file
+        })
         .try_for_each_concurrent(
             concurrency,
-            |path| async move { handler.handle(&path).await },
+            |file| async move { handler.handle(&file).await },
         )
         .await;
         let finished = handler.finish().await;
@@ -107,6 +113,7 @@ impl FileLister {
             if self.matcher.as_ref().is_none_or(|glob| glob.is_match(path)) {
                 return Ok(Some(SelectedFile {
                     path: path.to_owned(),
+                    size: entry.metadata().content_length(),
                 }));
             }
         }
