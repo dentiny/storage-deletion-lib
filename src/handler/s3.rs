@@ -57,9 +57,8 @@ impl S3DeletionHandler {
                     let operator = operator.clone();
                     let stats = worker_stats.clone();
                     async move {
-                        operator
-                            .delete_iter(batch.iter().map(|file| file.path.as_str()))
-                            .await?;
+                        let paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
+                        operator.delete_iter(paths).await?;
                         stats.record(&batch).await;
                         Ok(())
                     }
