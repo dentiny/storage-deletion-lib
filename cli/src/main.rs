@@ -1,11 +1,12 @@
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{ArgAction, Parser, ValueEnum};
 use opendal::{Operator, services};
 use storage_deletion_lib::{
-    FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions, LogHandler,
-    S3DeleteOptions, S3DeletionHandler,
+    DEFAULT_PROGRESS_INTERVAL, FileLister, FsDeleteOptions, FsDeletionHandler, Handler,
+    ListOptions, LogHandler, S3DeleteOptions, S3DeletionHandler,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -49,6 +50,9 @@ struct Args {
     /// Maximum concurrent directory-list tasks.
     #[arg(long, default_value_t = 128)]
     list_concurrency: usize,
+    /// Files between listing, deletion, and dry-run progress logs.
+    #[arg(long, default_value_t = DEFAULT_PROGRESS_INTERVAL, value_parser = clap::value_parser!(u64).range(1..))]
+    progress_interval: u64,
     /// Background file or S3 batch deletion concurrency.
     #[arg(long, default_value_t = 16)]
     concurrency: usize,
@@ -89,10 +93,10 @@ impl Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let args = Args::parse();
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
         .init();
     opendal::install_default();
@@ -105,20 +109,23 @@ async fn main() -> Result<()> {
             backend_page_size: args.backend_page_size,
             list_concurrency: args.list_concurrency,
             queue_size: args.queue_size,
+            progress_interval: args.progress_interval,
         },
     )
     .await?;
     let handler: Box<dyn Handler> = if args.dry_run {
-        Box::new(match args.log_file {
+        let logger = match args.log_file {
             Some(path) => LogHandler::new(path).await?,
             None => LogHandler::stdout(),
-        })
+        };
+        Box::new(logger.with_progress_interval(args.progress_interval)?)
     } else {
         match args.backend {
             Backend::Fs => Box::new(FsDeletionHandler::new(
                 operator,
                 FsDeleteOptions {
                     concurrency: args.concurrency,
+                    progress_interval: args.progress_interval,
                 },
             )?),
             Backend::S3 => Box::new(S3DeletionHandler::new(
@@ -126,13 +133,35 @@ async fn main() -> Result<()> {
                 S3DeleteOptions {
                     batch_size: args.batch_size,
                     concurrency: args.concurrency,
+                    progress_interval: args.progress_interval,
                 },
             )?),
         }
     };
-    let result = files.handle(handler.as_ref()).await;
+    let progress = files.progress();
+    let (result, interrupted) = tokio::select! {
+        result = files.handle(handler.as_ref()) => (result.map_err(anyhow::Error::from), false),
+        signal = tokio::signal::ctrl_c() => (signal.map_err(anyhow::Error::from), true),
+    };
     let mut stderr = tokio::io::stderr();
-    for summary in handler.summary().await {
+    let summaries = handler.summary().await;
+    let deleted_files = if args.dry_run {
+        0
+    } else {
+        summaries.iter().map(|summary| summary.files).sum()
+    };
+    stderr
+        .write_all(
+            format!(
+                "progress: listed_files={} deleted_files={} interrupted={}\n",
+                progress.listed_files(),
+                deleted_files,
+                interrupted
+            )
+            .as_bytes(),
+        )
+        .await?;
+    for summary in summaries {
         stderr
             .write_all(
                 format!(
@@ -145,7 +174,11 @@ async fn main() -> Result<()> {
     }
     stderr.flush().await?;
     result?;
-    Ok(())
+    Ok(if interrupted {
+        ExitCode::from(130)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 #[cfg(test)]
@@ -157,6 +190,23 @@ mod tests {
         let args = Args::try_parse_from(["storage-deletion", "fs", "--folder", "logs"]).unwrap();
         assert!(args.dry_run);
         assert_eq!(args.root, "/");
+        assert_eq!(args.progress_interval, DEFAULT_PROGRESS_INTERVAL);
+    }
+
+    #[test]
+    fn progress_interval_is_tunable_and_positive() {
+        let parse = |interval| {
+            Args::try_parse_from([
+                "storage-deletion",
+                "fs",
+                "--folder",
+                "/",
+                "--progress-interval",
+                interval,
+            ])
+        };
+        assert_eq!(parse("7").unwrap().progress_interval, 7);
+        assert!(parse("0").is_err());
     }
 
     #[test]

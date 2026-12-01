@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 use super::{FileQueue, ListOptions, glob::SelectionGlob};
 use crate::path_utils::folder_prefix;
 use crate::validation::validate_entry;
-use crate::{Error, Result, SelectedFile};
+use crate::{Error, ListProgress, Result, SelectedFile};
 
 /// Owns traversal configuration, task dispatch, and file selection.
 pub(super) struct Traversal {
@@ -17,10 +17,16 @@ pub(super) struct Traversal {
     options: ListOptions,
     /// Matches files and checks whether directory prefixes can still match.
     glob: Option<SelectionGlob>,
+    progress: ListProgress,
 }
 
 impl Traversal {
-    pub(super) fn new(operator: Operator, folder: String, options: ListOptions) -> Result<Self> {
+    pub(super) fn new(
+        operator: Operator,
+        folder: String,
+        options: ListOptions,
+        progress: ListProgress,
+    ) -> Result<Self> {
         let glob = options
             .glob
             .as_deref()
@@ -31,6 +37,7 @@ impl Traversal {
             folder,
             options,
             glob,
+            progress,
         })
     }
 
@@ -110,6 +117,7 @@ impl Traversal {
                 }
             } else if entry.metadata().mode().is_file() {
                 validate_entry(&self.folder, &entry)?;
+                self.progress.record();
                 let relative = entry
                     .path()
                     .strip_prefix(folder_prefix(&self.folder))

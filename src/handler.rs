@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use futures::future::try_join_all;
 use tokio::sync::mpsc;
 
-use crate::{Error, FileQueue, Result};
+use crate::{DEFAULT_PROGRESS_INTERVAL, Error, FileQueue, Result};
 
 mod fs;
 mod s3;
@@ -38,6 +38,7 @@ pub trait Handler: Send + Sync {
 pub struct LogHandler {
     writer: Mutex<Box<dyn AsyncWrite + Unpin + Send>>,
     stats: Stats,
+    progress_interval: u64,
 }
 
 impl LogHandler {
@@ -46,6 +47,7 @@ impl LogHandler {
         Ok(Self {
             writer: Mutex::new(Box::new(File::create(path).await?)),
             stats: Stats::new("log"),
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
         })
     }
 
@@ -53,7 +55,15 @@ impl LogHandler {
         Self {
             writer: Mutex::new(Box::new(tokio::io::stdout())),
             stats: Stats::new("log"),
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
         }
+    }
+
+    /// Set files between dry-run progress logs; defaults to 500, must be positive.
+    pub fn with_progress_interval(mut self, interval: u64) -> Result<Self> {
+        crate::validation::validate_progress_interval(interval)?;
+        self.progress_interval = interval;
+        Ok(self)
     }
 }
 
@@ -66,7 +76,9 @@ impl Handler for LogHandler {
                 .write_all(format!("{}\n", file.path).as_bytes())
                 .await?;
             writer.flush().await?;
-            self.stats.record(std::slice::from_ref(&file)).await;
+            self.stats
+                .record_logged(std::slice::from_ref(&file), self.progress_interval)
+                .await;
         }
         Ok(())
     }

@@ -2,16 +2,21 @@ use futures::TryStreamExt;
 use opendal::Operator;
 
 use super::stats::Stats;
-use crate::{FileQueue, Handler, HandlerSummary, Result};
+use crate::{DEFAULT_PROGRESS_INTERVAL, FileQueue, Handler, HandlerSummary, Result};
 
 #[derive(Clone, Debug)]
 pub struct FsDeleteOptions {
     pub concurrency: usize,
+    /// Confirmed deletions between progress logs; must be positive.
+    pub progress_interval: u64,
 }
 
 impl Default for FsDeleteOptions {
     fn default() -> Self {
-        Self { concurrency: 16 }
+        Self {
+            concurrency: 16,
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
+        }
     }
 }
 
@@ -40,7 +45,9 @@ impl Handler for FsDeletionHandler {
             .into_stream()
             .try_for_each_concurrent(self.options.concurrency, |file| async move {
                 self.operator.delete(&file.path).await?;
-                self.stats.record(std::slice::from_ref(&file)).await;
+                self.stats
+                    .record_deleted(std::slice::from_ref(&file), self.options.progress_interval)
+                    .await;
                 Ok(())
             })
             .await

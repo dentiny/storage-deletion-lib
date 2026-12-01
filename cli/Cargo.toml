@@ -17,6 +17,6 @@ anyhow.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 opendal.workspace = true
 storage-deletion-lib = { version = "0.1", path = ".." }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

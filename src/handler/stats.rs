@@ -21,13 +21,39 @@ impl Stats {
         }))
     }
 
-    pub(super) async fn record(&self, files: &[SelectedFile]) {
+    pub(super) async fn record_logged(&self, files: &[SelectedFile], interval: u64) {
         let mut summary = self.0.lock().await;
-        summary.files += files.len() as u64;
-        summary.total_bytes += files.iter().map(|file| file.size).sum::<u64>();
+        for file in files {
+            summary.files += 1;
+            summary.total_bytes += file.size;
+            if summary.files.is_multiple_of(interval) {
+                tracing::info!(
+                    logged_files = summary.files,
+                    total_bytes = summary.total_bytes,
+                    "dry-run progress"
+                );
+            }
+        }
     }
 
     pub(super) async fn summary(&self) -> HandlerSummary {
         self.0.lock().await.clone()
+    }
+
+    pub(super) async fn record_deleted(&self, files: &[SelectedFile], interval: u64) {
+        let mut summary = self.0.lock().await;
+        // A completed S3 batch may cross several logging boundaries.
+        for file in files {
+            summary.files += 1;
+            summary.total_bytes += file.size;
+            if summary.files.is_multiple_of(interval) {
+                tracing::info!(
+                    handler = summary.handler,
+                    deleted_files = summary.files,
+                    total_bytes = summary.total_bytes,
+                    "deletion progress"
+                );
+            }
+        }
     }
 }
