@@ -25,7 +25,7 @@ struct Args {
     backend: Backend,
     /// Filesystem root directory or S3 bucket name.
     target: String,
-    #[arg(long, default_value = "/")]
+    #[arg(long)]
     folder: String,
     #[arg(long)]
     glob: Option<String>,
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn defaults_to_dry_run() {
         assert!(
-            Args::try_parse_from(["storage-deletion", "fs", "/tmp"])
+            Args::try_parse_from(["storage-deletion", "fs", "/tmp", "--folder", "logs"])
                 .unwrap()
                 .dry_run
         );
@@ -134,12 +134,32 @@ mod tests {
     #[test]
     fn deletion_requires_explicit_false() {
         assert!(
-            !Args::try_parse_from(["storage-deletion", "s3", "bucket", "--dry-run=false"])
-                .unwrap()
-                .dry_run
+            !Args::try_parse_from([
+                "storage-deletion",
+                "s3",
+                "bucket",
+                "--folder",
+                "logs",
+                "--dry-run=false"
+            ])
+            .unwrap()
+            .dry_run
         );
         assert!(
-            Args::try_parse_from(["storage-deletion", "fs", "/tmp", "--dry-run=invalid"]).is_err()
+            Args::try_parse_from([
+                "storage-deletion",
+                "fs",
+                "/tmp",
+                "--folder",
+                "logs",
+                "--dry-run=invalid"
+            ])
+            .is_err()
         );
+    }
+
+    #[test]
+    fn folder_is_required() {
+        assert!(Args::try_parse_from(["storage-deletion", "fs", "/tmp"]).is_err());
     }
 }

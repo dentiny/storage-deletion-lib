@@ -11,6 +11,7 @@ The workspace contains two independently publishable crates:
 The CLI defaults to dry run, using only `LogHandler`. Paths go to stdout unless
 `--log-file` is supplied. Set `--dry-run=false` to use only the FS or S3 deletion
 handler. The CLI does not use `MixedHandler`.
+`--folder` is required and has no default.
 
 ```sh
 storage-deletion fs /data --folder logs --glob '**/*.log'
