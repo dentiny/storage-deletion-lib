@@ -101,10 +101,10 @@ impl FileLister {
             let Some(entry) = self.lister.try_next().await? else {
                 return Ok(None);
             };
-            validate_entry(&self.folder, &entry)?;
             if !entry.metadata().mode().is_file() {
                 continue;
             }
+            validate_entry(&self.folder, &entry)?;
             let prefix = folder_prefix(&self.folder);
             let path = entry
                 .path()
