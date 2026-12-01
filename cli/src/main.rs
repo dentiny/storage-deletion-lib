@@ -24,8 +24,13 @@ enum Backend {
 struct Args {
     #[arg(value_enum)]
     backend: Backend,
-    /// Filesystem root directory or S3 bucket name.
-    target: String,
+    /// S3 bucket name; required for the S3 backend.
+    #[arg(required_if_eq("backend", "s3"))]
+    bucket: Option<String>,
+    /// OpenDAL root: filesystem directory or prefix within the S3 bucket.
+    #[arg(long, default_value = "/")]
+    root: String,
+    /// Directory to scan, relative to the OpenDAL root.
     #[arg(long)]
     folder: String,
     #[arg(long)]
@@ -61,7 +66,8 @@ impl Args {
     async fn operator(&self) -> Result<Operator> {
         match self.backend {
             Backend::Fs => {
-                let root = tokio::fs::canonicalize(&self.target).await?;
+                anyhow::ensure!(self.bucket.is_none(), "use --root for filesystem paths");
+                let root = tokio::fs::canonicalize(&self.root).await?;
                 let builder = services::Fs::default().root(
                     root.to_str()
                         .context("filesystem root is not valid UTF-8")?,
@@ -70,7 +76,8 @@ impl Args {
             }
             Backend::S3 => {
                 let mut builder = services::S3::default()
-                    .bucket(&self.target)
+                    .bucket(self.bucket.as_deref().context("S3 bucket is required")?)
+                    .root(&self.root)
                     .region(&self.region);
                 if let Some(endpoint) = &self.endpoint {
                     builder = builder.endpoint(endpoint);
@@ -143,11 +150,9 @@ mod tests {
 
     #[test]
     fn defaults_to_dry_run() {
-        assert!(
-            Args::try_parse_from(["storage-deletion", "fs", "/tmp", "--folder", "logs"])
-                .unwrap()
-                .dry_run
-        );
+        let args = Args::try_parse_from(["storage-deletion", "fs", "--folder", "logs"]).unwrap();
+        assert!(args.dry_run);
+        assert_eq!(args.root, "/");
     }
 
     #[test]
@@ -168,6 +173,7 @@ mod tests {
             Args::try_parse_from([
                 "storage-deletion",
                 "fs",
+                "--root",
                 "/tmp",
                 "--folder",
                 "logs",
@@ -179,6 +185,6 @@ mod tests {
 
     #[test]
     fn folder_is_required() {
-        assert!(Args::try_parse_from(["storage-deletion", "fs", "/tmp"]).is_err());
+        assert!(Args::try_parse_from(["storage-deletion", "fs", "--root", "/tmp"]).is_err());
     }
 }

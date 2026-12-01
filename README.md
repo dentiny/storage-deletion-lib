@@ -11,12 +11,16 @@ The workspace contains two independently publishable crates:
 The CLI defaults to dry run, using only `LogHandler`. Paths go to stdout unless
 `--log-file` is supplied. Set `--dry-run=false` to use only the FS or S3 deletion
 handler. The CLI does not use `MixedHandler`.
-`--folder` is required and has no default.
+`--root` defaults to `/` and configures OpenDAL's root: a filesystem directory
+or a prefix within an S3 bucket. `--folder` is required and relative to that root.
+Globs are relative to the selected folder. Discovered subdirectories retain
+that same base when matching paths.
 
 ```sh
-storage-deletion fs /data --folder logs --glob '**/*.log'
+storage-deletion fs --root /data --folder logs --glob '**/*.log'
 storage-deletion s3 my-bucket --folder logs --log-file /tmp/selected.txt
-storage-deletion fs /data --folder logs --glob '**/*.log' --dry-run=false
+storage-deletion s3 my-bucket --root archive --folder logs --glob '**/*.log'
+storage-deletion fs --root /data --folder logs --glob '**/*.log' --dry-run=false
 storage-deletion s3 my-bucket --folder logs --dry-run=false --batch-size 512 --queue-size 1024 --concurrency 4
 ```
 
