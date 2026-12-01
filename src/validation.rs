@@ -1,0 +1,53 @@
+//! Validation for listing options, folder paths, and backend entries.
+
+use opendal::Entry;
+
+use crate::listing::ListOptions;
+use crate::{Error, Result};
+
+impl ListOptions {
+    /// Validate numeric option limits.
+    pub fn validate(&self) -> Result<()> {
+        if self.backend_page_size == 0 {
+            return Err(Error::invalid_option("backend_page_size"));
+        }
+        Ok(())
+    }
+}
+
+fn valid_components(path: &str) -> bool {
+    !path.contains(['\\', '\0']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(crate) fn validate_folder(folder: &str) -> Result<()> {
+    let path = folder.trim_matches('/');
+    let reason = "expected a slash-separated path without empty, dot, or parent components, backslashes, NUL, or surrounding whitespace";
+    if folder.trim() != folder {
+        return Err(Error::invalid_folder(folder, reason));
+    }
+    if path.trim_start() != path {
+        return Err(Error::invalid_folder(folder, reason));
+    }
+    if !path.is_empty() && !valid_components(path) {
+        return Err(Error::invalid_folder(folder, reason));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_entry(directory: &str, entry: &Entry) -> Result<()> {
+    let path = entry.path();
+    if path == directory && entry.metadata().mode().is_dir() {
+        return Ok(());
+    }
+    let prefix = if directory == "/" { "" } else { directory };
+    let child = path.strip_prefix(prefix).unwrap_or("");
+    let name = if entry.metadata().mode().is_dir() {
+        child.strip_suffix('/').unwrap_or("")
+    } else {
+        child
+    };
+    if !valid_components(name) || opendal::raw::normalize_path(path) != path {
+        return Err(Error::unexpected_entry(directory, path));
+    }
+    Ok(())
+}

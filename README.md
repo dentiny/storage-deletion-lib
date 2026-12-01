@@ -1,36 +1,39 @@
 # storage-deletion-lib
-Deletion library built on top of OpenDAL.
 
-## Status
+Async recursive file selection using OpenDAL and Tokio. Requires Rust 1.91.
+Dry-run JSONL export and parallel deletion will follow in separate PRs.
 
-This repository currently contains the Rust crate and dependencies only. The
-listing, optional glob selection, dry-run JSONL export, and parallel deletion
-APIs will be added in follow-up PRs.
+Pass a configured OpenDAL `Operator` and a folder relative to its root:
 
-Requires Rust 1.91 or newer and a Tokio runtime. Storage operations will use
-OpenDAL's async APIs; local manifest I/O will use `tokio::fs` and `tokio::io`.
+```rust
+use storage_deletion_lib::{FileLister, ListOptions, Result};
 
-## Storage features
+async fn select(operator: opendal::Operator) -> Result<()> {
+    let mut files = FileLister::new(operator, "logs", ListOptions {
+        glob: Some("**/*.log".into()),
+        ..Default::default()
+    }).await?;
+    while let Some(file) = files.next_file().await? {
+        println!("{}", file.path);
+    }
+    Ok(())
+}
+```
 
-| Feature | Backend | Enabled by default |
-| --- | --- | --- |
-| `fs` | Local filesystem | Yes |
-| `s3` | Amazon S3 and compatible object stores | Yes |
-| `gcs` | Google Cloud Storage | No |
-| `azblob` | Azure Blob Storage | No |
+Returned paths and globs are relative to the selected folder. `None` selects all
+files; `*` matches one path component and `**` includes nested files.
+`backend_page_size` defaults to 1024 and is a hint for OpenDAL's backend requests.
+Ordering, continuation, path normalization, and symlink behavior follow OpenDAL.
 
-OpenDAL default features are disabled. Object storage features explicitly enable
-the reqwest transport with Rustls TLS. Tokio is the executor; the `futures`
-dependency supplies stream combinators without its own executor. In-memory
-storage and Tokio test macros/runtime are enabled as development dependencies.
-`Cargo.lock` is committed for reproducible repository builds.
+The library has no Cargo feature switches. FS and S3 backends
+are enabled in OpenDAL. Before using HTTP storage, call
+`opendal::install_default()` or supply a per-operator HTTP transport.
 
-## Development
+Two integration tests cover real local FS and a loopback
+[s3s](https://github.com/s3s-project/s3s) service. They check recursion, glob
+selection, folder boundaries, and S3 backend paging without cloud credentials.
+Local filesystem setup and cleanup use `tokio::fs`.
 
 ```sh
-cargo fmt --all -- --check
-cargo check --locked --no-default-features
-cargo check --locked --all-targets --all-features
-cargo test --locked --all-features
-cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --test listing
 ```
