@@ -1,7 +1,14 @@
-//! Async file selection and deletion across OpenDAL storage backends.
+//! Async recursive file selection with OpenDAL and Tokio.
 //!
-//! This crate currently provides the dependency foundation. Listing, glob
-//! selection, dry-run manifests, and bounded parallel deletion will follow.
-//!
-//! Storage operations will use OpenDAL's async APIs. Local manifest I/O will
-//! use `tokio::fs` and `tokio::io`.
+//! Open a [`FileLister`] and consume matching folder-relative paths with
+//! [`FileLister::next_file`]. Dry-run export and deletion will follow separately.
+
+mod error;
+mod error_struct;
+mod listing;
+mod path_utils;
+mod validation;
+
+pub use error::{Error, Result};
+pub use error_struct::{ErrorStatus, ErrorStruct};
+pub use listing::{FileLister, ListOptions, SelectedFile};
