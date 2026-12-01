@@ -25,12 +25,6 @@ pub enum Error {
     /// A local log file could not be opened or written.
     #[error(transparent)]
     Io(ErrorStruct),
-    /// A log entry could not be serialized.
-    #[error(transparent)]
-    Serialization(ErrorStruct),
-    /// A deletion worker failed or the queue has already been closed.
-    #[error(transparent)]
-    Handler(ErrorStruct),
 }
 
 /// Result type for file selection and handlers.
@@ -56,22 +50,6 @@ impl Error {
             format!("{name} {reason}"),
             ErrorStatus::Permanent,
         ))
-    }
-
-    #[track_caller]
-    pub(crate) fn handler_closed() -> Self {
-        Self::Handler(ErrorStruct::new(
-            "deletion queue is closed".to_owned(),
-            ErrorStatus::Permanent,
-        ))
-    }
-
-    #[track_caller]
-    pub(crate) fn worker_with_source(source: tokio::task::JoinError) -> Self {
-        Self::Handler(
-            ErrorStruct::new("deletion worker failed".to_owned(), ErrorStatus::Permanent)
-                .with_source(source),
-        )
     }
 
     #[track_caller]
@@ -101,9 +79,7 @@ impl Error {
             | Self::InvalidGlob(inner)
             | Self::Storage(inner)
             | Self::UnexpectedEntry(inner)
-            | Self::Io(inner)
-            | Self::Serialization(inner)
-            | Self::Handler(inner) => inner.status,
+            | Self::Io(inner) => inner.status,
         }
     }
 }
@@ -130,16 +106,6 @@ impl From<std::io::Error> for Error {
     fn from(source: std::io::Error) -> Self {
         Self::Io(
             ErrorStruct::new("local log I/O error".to_owned(), ErrorStatus::Permanent)
-                .with_source(source),
-        )
-    }
-}
-
-impl From<serde_json::Error> for Error {
-    #[track_caller]
-    fn from(source: serde_json::Error) -> Self {
-        Self::Serialization(
-            ErrorStruct::new("invalid log entry".to_owned(), ErrorStatus::Permanent)
                 .with_source(source),
         )
     }

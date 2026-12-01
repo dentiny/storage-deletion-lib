@@ -71,8 +71,7 @@ impl FileLister {
     /// Process remaining matching files with at most `concurrency` calls in flight.
     /// Handlers receive operator-relative paths, including the selected folder.
     /// Stops accepting files on error, then finishes accepted work. Completed
-    /// operations are not rolled back. Cancellation may leave partial work;
-    /// drop the handler to abort its worker, or call `finish` to drain it.
+    /// operations are not rolled back. Cancellation may leave partial work.
     pub async fn handle(&mut self, handler: &dyn Handler, concurrency: usize) -> Result<()> {
         validate_concurrency(concurrency)?;
         let prefix = folder_prefix(&self.folder).to_owned();

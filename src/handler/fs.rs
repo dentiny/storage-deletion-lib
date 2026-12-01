@@ -1,14 +1,13 @@
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{TryStreamExt, stream};
 use opendal::Operator;
-use tokio::sync::{Mutex, mpsc};
-use tokio::task::JoinHandle;
+use tokio::sync::Mutex;
 
 use crate::{Error, Handler, Result};
 
 /// Options for individual filesystem deletes.
 #[derive(Clone, Debug)]
 pub struct FsDeleteOptions {
-    /// Maximum waiting paths, in addition to active deletions.
+    /// Maximum buffered paths before draining the queue.
     pub queue_size: usize,
     /// Maximum filesystem deletes in flight.
     pub concurrency: usize,
@@ -23,84 +22,46 @@ impl Default for FsDeleteOptions {
     }
 }
 
-/// A bounded queue feeding concurrent individual deletes through an FS operator.
-/// Dropping the handler aborts the worker; use `finish` to drain it first.
+/// Buffer paths in a bounded queue, then delete them individually in parallel.
+/// A full queue blocks new input until drained; `finish` drains the remainder.
 pub struct FsDeletionHandler {
-    state: Mutex<Worker>,
-}
-
-struct Worker {
-    sender: Option<mpsc::Sender<String>>,
-    task: JoinHandle<Result<()>>,
-    result: Option<Result<()>>,
-}
-
-impl Worker {
-    async fn finish(&mut self) -> Result<()> {
-        self.sender.take();
-        if let Some(result) = &self.result {
-            return result.clone();
-        }
-        let result = match (&mut self.task).await {
-            Ok(result) => result,
-            Err(source) => Err(Error::worker_with_source(source)),
-        };
-        self.result = Some(result.clone());
-        result
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    operator: Operator,
+    options: FsDeleteOptions,
+    queue: Mutex<Vec<String>>,
 }
 
 impl FsDeletionHandler {
-    /// Start the worker within a Tokio runtime.
     pub fn new(operator: Operator, options: FsDeleteOptions) -> Result<Self> {
         options.validate()?;
-        let (sender, receiver) = mpsc::channel::<String>(options.queue_size);
-        let task = tokio::spawn(async move {
-            stream::unfold(receiver, |mut receiver| async move {
-                receiver.recv().await.map(|path| (path, receiver))
-            })
-            .map(Ok::<_, Error>)
-            .try_for_each_concurrent(options.concurrency, |path| {
-                let operator = operator.clone();
-                async move {
-                    operator.delete(&path).await?;
-                    Ok(())
-                }
+        Ok(Self {
+            operator,
+            options,
+            queue: Mutex::new(Vec::new()),
+        })
+    }
+
+    async fn drain(&self, queue: &mut Vec<String>) -> Result<()> {
+        stream::iter(queue.drain(..).map(Ok::<_, Error>))
+            .try_for_each_concurrent(self.options.concurrency, |path| async move {
+                self.operator.delete(&path).await?;
+                Ok(())
             })
             .await
-        });
-        Ok(Self {
-            state: Mutex::new(Worker {
-                sender: Some(sender),
-                task,
-                result: None,
-            }),
-        })
     }
 }
 
 #[async_trait::async_trait]
 impl Handler for FsDeletionHandler {
     async fn handle(&self, path: &str) -> Result<()> {
-        let mut worker = self.state.lock().await;
-        let Some(sender) = &worker.sender else {
-            worker.finish().await?;
-            return Err(Error::handler_closed());
-        };
-        if sender.send(path.to_owned()).await.is_err() {
-            worker.finish().await?;
-            return Err(Error::handler_closed());
+        let mut queue = self.queue.lock().await;
+        queue.push(path.to_owned());
+        if queue.len() >= self.options.queue_size {
+            self.drain(&mut queue).await?;
         }
         Ok(())
     }
 
     async fn finish(&self) -> Result<()> {
-        self.state.lock().await.finish().await
+        self.drain(&mut self.queue.lock().await).await
     }
 }

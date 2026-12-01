@@ -27,7 +27,7 @@ pub trait Handler: Send + Sync {
     }
 }
 
-/// Write JSON-encoded paths, one per line, to a local file for dry runs.
+/// Write paths, one per line, to a local file for dry runs.
 /// Paths include the selected folder. Concurrent calls have no defined order.
 pub struct LogHandler {
     file: Mutex<File>,
@@ -45,10 +45,8 @@ impl LogHandler {
 #[async_trait::async_trait]
 impl Handler for LogHandler {
     async fn handle(&self, path: &str) -> Result<()> {
-        let mut line = serde_json::to_vec(path)?;
-        line.push(b'\n');
         let mut file = self.file.lock().await;
-        file.write_all(&line).await?;
+        file.write_all(format!("{path}\n").as_bytes()).await?;
         file.flush().await?;
         Ok(())
     }

@@ -25,34 +25,23 @@ files; `*` matches one path component and `**` includes nested files.
 `backend_page_size` defaults to 1024 and is a hint for OpenDAL's backend requests.
 Ordering, continuation, path normalization, and symlink behavior follow OpenDAL.
 
-`handle()` processes the remaining selected files with a positive concurrency
-limit. It passes operator-relative paths, including the selected folder, to a
-`Handler`. `next_file()` still returns folder-relative paths.
+Handlers receive operator-relative paths, including the selected folder:
 
-- `S3DeletionHandler::new(operator, S3DeleteOptions { batch_size: 512 })?` collects
-  paths into S3 batches. `batch_size` defaults to 1000 and accepts 1 through 1000.
-  Full batches can execute concurrently, bounded by `FileLister::handle`.
-- `FsDeletionHandler::new(operator, FsDeleteOptions { queue_size: 1024,
-  concurrency: 16 })?` uses a bounded queue with backpressure and concurrent
-  individual deletes. Queue capacity and worker concurrency are independent;
-  both must be positive. These values are also the defaults.
-- `LogHandler::new("/tmp/selected.jsonl").await?` logs paths without deleting.
-  Each line is a JSON string. The file is created or truncated; keep it outside
-  the selected folder. All local log I/O uses `tokio::fs`.
-- `MixedHandler::new(vec![Box::new(logger), Box::new(deletion)])` runs handlers in
-  vector order for each file, such as logging before deletion.
+- `S3DeletionHandler`: tunable `batch_size`, default 1000, valid from 1 to
+  `S3DeleteOptions::MAX_BATCH_SIZE`. Full batches can execute concurrently.
+- `FsDeletionHandler`: tunable `queue_size` (default 1024) and `concurrency`
+  (default 16). A full queue is drained through parallel individual deletes
+  before accepting more paths. Both options must be positive.
+- `LogHandler::new("/tmp/selected.txt").await?`: dry run, writing raw paths one
+  per line through `tokio::fs`. Creates or truncates the file; keep it outside
+  the selected folder.
+- `MixedHandler::new(vec![Box::new(logger), Box::new(deletion)])`: calls handlers
+  in vector order for each path; buffered I/O can finish later.
 
-Use only a `LogHandler` for a dry run. Concurrent file processing has no defined
-order. Directories are preserved. `FileLister::handle()` calls `finish()` after
-processing, including on errors, to submit the final partial S3 batch and wait
-for queued FS work. Direct users of `Handler::handle()` must call `finish()`.
-An FS handler closes its queue on finish; create a new one for another run.
-
-Errors stop accepting files without rolling back completed operations. Buffered
-deletions may finish after later handlers have accepted the same path; vector
-order describes handler calls, not completion of deferred I/O. Cancellation can
-leave partial work: drop an FS handler to abort its worker, or call `finish()`
-to drain it. Backend failures, including during the final flush, are returned.
+`FileLister::handle()` calls `finish()` after processing, including on errors,
+to drain remaining paths and return deletion errors. Direct handler users must
+call `finish()` themselves. Directories are preserved; file order is unspecified.
+Errors and cancellation can leave partial work without rollback.
 
 The library has no Cargo feature switches. FS and S3 backends
 are enabled in OpenDAL. Before using HTTP storage, call
@@ -60,8 +49,8 @@ are enabled in OpenDAL. Before using HTTP storage, call
 
 Two integration tests cover real local FS and a loopback
 [s3s](https://github.com/s3s-project/s3s) service. They check recursion, glob
-selection, folder boundaries, S3 backend paging, dry-run logs, tunable delete
-batches, FS queues, and deletion errors without cloud credentials.
+selection, folder boundaries, S3 paging and batches, dry-run logs, FS queues,
+and final-flush errors without cloud credentials.
 Local filesystem setup and cleanup use `tokio::fs`.
 
 ```sh
