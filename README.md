@@ -11,10 +11,13 @@ use storage_deletion_lib::{FileLister, ListOptions, Result};
 async fn select(operator: opendal::Operator) -> Result<()> {
     let mut files = FileLister::new(operator, "logs", ListOptions {
         glob: Some("**/*.log".into()),
+        page_size: 100,
         ..Default::default()
     }).await?;
-    while let Some(file) = files.next_file().await? {
-        println!("{}", file.path);
+    while let Some(page) = files.next_page().await? {
+        for file in page {
+            println!("{}", file.path);
+        }
     }
     Ok(())
 }
@@ -24,6 +27,9 @@ Returned paths and globs are relative to the selected folder. `None` selects all
 files; `*` matches one path component and `**` includes nested files.
 `backend_page_size` defaults to 1024 and is a hint for OpenDAL's backend requests.
 Ordering, continuation, path normalization, and symlink behavior follow OpenDAL.
+
+`next_page()` groups matching files independently of backend pages. It propagates
+listing errors immediately; cancelled or failed page calls can consume files.
 
 The library has no Cargo feature switches. FS and S3 backends
 are enabled in OpenDAL. Before using HTTP storage, call

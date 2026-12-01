@@ -8,8 +8,13 @@ use crate::{Error, Result};
 impl ListOptions {
     /// Validate numeric option limits.
     pub fn validate(&self) -> Result<()> {
-        if self.backend_page_size == 0 {
-            return Err(Error::invalid_option("backend_page_size"));
+        for (name, value) in [
+            ("page_size", self.page_size),
+            ("backend_page_size", self.backend_page_size),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_option(name));
+            }
         }
         Ok(())
     }

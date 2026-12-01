@@ -34,15 +34,21 @@ async fn assert_listing(operator: Operator) {
         "target",
         ListOptions {
             glob: Some("**/*.txt".into()),
+            page_size: 3,
             backend_page_size: 1,
         },
     )
     .await
     .unwrap();
     let mut paths = BTreeSet::new();
-    while let Some(file) = listing.next_file().await.unwrap() {
-        assert!(paths.insert(file.path), "duplicate file");
+    let mut sizes = Vec::new();
+    while let Some(page) = listing.next_page().await.unwrap() {
+        sizes.push(page.len());
+        for file in page {
+            assert!(paths.insert(file.path), "duplicate file");
+        }
     }
+    assert_eq!(sizes, [3, 1]);
     assert_eq!(
         paths,
         ["a.txt", "sub/b.txt", "sub/d.txt", "sub/deep/e.txt"]

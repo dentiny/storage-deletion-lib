@@ -11,6 +11,8 @@ use crate::validation::{validate_entry, validate_folder};
 pub struct ListOptions {
     /// Folder-relative glob. `*` matches one component; `**` includes subfolders.
     pub glob: Option<String>,
+    /// Maximum matching files returned by [`FileLister::next_page`].
+    pub page_size: usize,
     /// Per-request backend page-size hint; backends may cap or ignore it.
     pub backend_page_size: usize,
 }
@@ -19,6 +21,7 @@ impl Default for ListOptions {
     fn default() -> Self {
         Self {
             glob: None,
+            page_size: 1_000,
             backend_page_size: 1024,
         }
     }
@@ -36,6 +39,7 @@ pub struct FileLister {
     folder: String,
     matcher: Option<GlobMatcher>,
     lister: Lister,
+    page_size: usize,
 }
 
 impl FileLister {
@@ -65,7 +69,22 @@ impl FileLister {
             folder,
             matcher,
             lister,
+            page_size: options.page_size,
         })
+    }
+
+    /// Return up to `page_size` files, or `None` at the end.
+    /// Errors propagate immediately. Dropping an in-progress page call may
+    /// discard files already consumed by that call.
+    pub async fn next_page(&mut self) -> Result<Option<Vec<SelectedFile>>> {
+        let mut page = Vec::new();
+        while page.len() < self.page_size {
+            let Some(file) = self.next_file().await? else {
+                break;
+            };
+            page.push(file);
+        }
+        Ok((!page.is_empty()).then_some(page))
     }
 
     /// Return the next matching file, or `None` when listing is complete.

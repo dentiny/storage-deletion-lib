@@ -1,7 +1,8 @@
 //! Async recursive file selection with OpenDAL and Tokio.
 //!
 //! Open a [`FileLister`] and consume matching folder-relative paths with
-//! [`FileLister::next_file`]. Dry-run export and deletion will follow separately.
+//! [`FileLister::next_file`] or [`FileLister::next_page`].
+//! Dry-run export and deletion will follow separately.
 
 mod error;
 mod error_struct;
