@@ -2,35 +2,27 @@
 
 use std::path::Path;
 
-use opendal::Operator;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::Result;
 
+mod fs;
+mod s3;
+
+pub use fs::{FsDeleteOptions, FsDeletionHandler};
+pub use s3::{S3DeleteOptions, S3DeletionHandler};
+
 /// An operation on a file path relative to the OpenDAL operator's root.
 /// Implementations may be called concurrently for different files.
 #[async_trait::async_trait]
 pub trait Handler: Send + Sync {
+    /// Accept a path. Buffered handlers may defer the operation until `finish`.
     async fn handle(&self, path: &str) -> Result<()>;
-}
 
-/// Delete each input file using the supplied operator.
-pub struct DeletionHandler {
-    operator: Operator,
-}
-
-impl DeletionHandler {
-    pub fn new(operator: Operator) -> Self {
-        Self { operator }
-    }
-}
-
-#[async_trait::async_trait]
-impl Handler for DeletionHandler {
-    async fn handle(&self, path: &str) -> Result<()> {
-        self.operator.delete(path).await?;
+    /// Complete accepted operations. Call after all `handle` calls have ended.
+    async fn finish(&self) -> Result<()> {
         Ok(())
     }
 }
@@ -64,6 +56,7 @@ impl Handler for LogHandler {
 
 /// Apply handlers in vector order for each file, stopping on the first error.
 /// Earlier operations are not rolled back if a later handler fails.
+/// Buffered handlers defer I/O; vector order only orders acceptance of a path.
 pub struct MixedHandler {
     handlers: Vec<Box<dyn Handler>>,
 }
@@ -81,5 +74,16 @@ impl Handler for MixedHandler {
             handler.handle(path).await?;
         }
         Ok(())
+    }
+
+    async fn finish(&self) -> Result<()> {
+        let mut result = Ok(());
+        for handler in &self.handlers {
+            let finished = handler.finish().await;
+            if result.is_ok() {
+                result = finished;
+            }
+        }
+        result
     }
 }

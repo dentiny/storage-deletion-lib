@@ -70,8 +70,9 @@ impl FileLister {
 
     /// Process remaining matching files with at most `concurrency` calls in flight.
     /// Handlers receive operator-relative paths, including the selected folder.
-    /// Errors stop processing; completed operations are not rolled back, and
-    /// cancelling this call may leave operations partially completed.
+    /// Stops accepting files on error, then finishes accepted work. Completed
+    /// operations are not rolled back. Cancellation may leave partial work;
+    /// drop the handler to abort its worker, or call `finish` to drain it.
     pub async fn handle(&mut self, handler: &dyn Handler, concurrency: usize) -> Result<()> {
         validate_concurrency(concurrency)?;
         let prefix = if self.folder == "/" {
@@ -79,7 +80,7 @@ impl FileLister {
         } else {
             self.folder.clone()
         };
-        stream::try_unfold(self, |listing| async move {
+        let result = stream::try_unfold(self, |listing| async move {
             Ok(listing.next_file().await?.map(|file| (file, listing)))
         })
         .map_ok(|file| format!("{prefix}{}", file.path))
@@ -87,7 +88,9 @@ impl FileLister {
             concurrency,
             |path| async move { handler.handle(&path).await },
         )
-        .await
+        .await;
+        let finished = handler.finish().await;
+        result.and(finished)
     }
 
     /// Return the next matching file, or `None` when listing is complete.

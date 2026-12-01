@@ -28,6 +28,9 @@ pub enum Error {
     /// A log entry could not be serialized.
     #[error(transparent)]
     Serialization(ErrorStruct),
+    /// A deletion worker failed or the queue has already been closed.
+    #[error(transparent)]
+    Handler(ErrorStruct),
 }
 
 /// Result type for file selection and handlers.
@@ -44,10 +47,31 @@ impl Error {
 
     #[track_caller]
     pub(crate) fn invalid_option(name: &str) -> Self {
+        Self::invalid_option_with_reason(name, "must be greater than zero")
+    }
+
+    #[track_caller]
+    pub(crate) fn invalid_option_with_reason(name: &str, reason: &str) -> Self {
         Self::InvalidOption(ErrorStruct::new(
-            format!("{name} must be greater than zero"),
+            format!("{name} {reason}"),
             ErrorStatus::Permanent,
         ))
+    }
+
+    #[track_caller]
+    pub(crate) fn handler_closed() -> Self {
+        Self::Handler(ErrorStruct::new(
+            "deletion queue is closed".to_owned(),
+            ErrorStatus::Permanent,
+        ))
+    }
+
+    #[track_caller]
+    pub(crate) fn worker_with_source(source: tokio::task::JoinError) -> Self {
+        Self::Handler(
+            ErrorStruct::new("deletion worker failed".to_owned(), ErrorStatus::Permanent)
+                .with_source(source),
+        )
     }
 
     #[track_caller]
@@ -78,7 +102,8 @@ impl Error {
             | Self::Storage(inner)
             | Self::UnexpectedEntry(inner)
             | Self::Io(inner)
-            | Self::Serialization(inner) => inner.status,
+            | Self::Serialization(inner)
+            | Self::Handler(inner) => inner.status,
         }
     }
 }

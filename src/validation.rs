@@ -3,7 +3,31 @@
 use opendal::Entry;
 
 use crate::listing::ListOptions;
-use crate::{Error, Result};
+use crate::{Error, FsDeleteOptions, Result, S3DeleteOptions};
+
+impl S3DeleteOptions {
+    pub fn validate(&self) -> Result<()> {
+        if self.batch_size == 0 {
+            return Err(Error::invalid_option("batch_size"));
+        }
+        if self.batch_size > 1000 {
+            return Err(Error::invalid_option_with_reason(
+                "batch_size",
+                "must not exceed 1000",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl FsDeleteOptions {
+    pub fn validate(&self) -> Result<()> {
+        if self.queue_size == 0 {
+            return Err(Error::invalid_option("queue_size"));
+        }
+        validate_concurrency(self.concurrency)
+    }
+}
 
 impl ListOptions {
     /// Validate numeric option limits.
