@@ -1,4 +1,3 @@
-use globset::{GlobBuilder, GlobMatcher};
 use opendal::Operator;
 
 use crate::path_utils::{folder_prefix, normalize_folder};
@@ -19,7 +18,8 @@ pub struct ListOptions {
     pub backend_page_size: usize,
     /// Maximum simultaneous directory list tasks.
     pub list_concurrency: usize,
-    /// Maximum files waiting for the handler.
+    /// Buffered files waiting for the handler; a full queue pauses producers.
+    /// This bounds memory independently of directory-task concurrency.
     pub queue_size: usize,
 }
 
@@ -28,7 +28,7 @@ impl Default for ListOptions {
         Self {
             glob: None,
             backend_page_size: 1024,
-            list_concurrency: 1024,
+            list_concurrency: 128,
             queue_size: 1024,
         }
     }
@@ -52,11 +52,8 @@ impl FileLister {
     pub async fn new(operator: Operator, folder: &str, options: ListOptions) -> Result<Self> {
         validate_folder(folder)?;
         options.validate()?;
-        if let Some(pattern) = &options.glob {
-            compile_glob(pattern)?;
-        }
         let folder = normalize_folder(folder);
-        let queue = traversal::start(operator, folder.clone(), options);
+        let queue = traversal::Traversal::new(operator, folder.clone(), options)?.start();
         Ok(Self { folder, queue })
     }
 
@@ -81,12 +78,4 @@ impl FileLister {
             .to_owned();
         Ok(Some(file))
     }
-}
-
-fn compile_glob(pattern: &str) -> Result<GlobMatcher> {
-    Ok(GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .backslash_escape(true)
-        .build()?
-        .compile_matcher())
 }

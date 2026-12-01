@@ -38,10 +38,11 @@ struct Args {
     log_file: Option<PathBuf>,
     #[arg(long, default_value_t = 1024)]
     backend_page_size: usize,
+    /// Maximum listed files waiting for the handler; not file contents.
     #[arg(long, default_value_t = 1024)]
     queue_size: usize,
     /// Maximum concurrent directory-list tasks.
-    #[arg(long, default_value_t = 1024)]
+    #[arg(long, default_value_t = 128)]
     list_concurrency: usize,
     /// Background file or S3 batch deletion concurrency.
     #[arg(long, default_value_t = 16)]

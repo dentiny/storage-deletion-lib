@@ -55,10 +55,16 @@ Ordering, continuation, path normalization, and symlink behavior follow OpenDAL.
 
 Each directory is listed non-recursively in its own Tokio task. Discovered
 subdirectories are dispatched as task slots become available. `list_concurrency`
-defaults to 1024; `queue_size` defaults to 1024 and bounds files waiting for the
+defaults to 128; `queue_size` defaults to 1024 and bounds files waiting for the
 handler. Both are tunable and must be positive. Directory discovery uses a
 separate pending-path queue so file backpressure cannot deadlock task dispatch.
-The first glob component prunes unrelated top-level directories when possible.
+The single file glob is also reused to prune unrelated top-level directories
+for patterns like `voice_v3_e{1,2}*/**`. For more complex patterns, traversal
+keeps directories and filters complete file paths, so pruning cannot lose matches.
+
+These limits solve different problems: `list_concurrency` caps directory work
+in flight; `queue_size` caps files already listed but not yet processed. A full
+file queue applies backpressure instead of letting a slow handler exhaust memory.
 
 The CLI exposes these as `--list-concurrency` and `--queue-size`, independently
 of deletion `--concurrency`. Ensure the process file-descriptor limit has room
