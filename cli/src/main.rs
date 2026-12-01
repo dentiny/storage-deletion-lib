@@ -91,6 +91,10 @@ impl Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::io::stderr)
+        .init();
     opendal::install_default();
     let operator = args.operator().await?;
     let files = FileLister::new(

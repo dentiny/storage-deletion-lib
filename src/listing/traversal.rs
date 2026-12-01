@@ -102,6 +102,10 @@ impl Traversal {
                     continue;
                 }
                 if directories.send(entry.path().to_owned()).is_err() {
+                    tracing::warn!(
+                        directory = entry.path(),
+                        "directory queue closed; stopping listing task"
+                    );
                     return Ok(());
                 }
             } else if entry.metadata().mode().is_file() {

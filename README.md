@@ -111,6 +111,9 @@ errors, keeping stdout available for dry-run paths:
 log: confirmed_files=4 total_bytes=16
 ```
 
+Listing warnings use `tracing`; library callers configure their own subscriber.
+The CLI enables warning and error logs on stderr.
+
 The library has no Cargo feature switches. FS and S3 backends
 are enabled in OpenDAL. Before using HTTP storage, call
 `opendal::install_default()` or supply a per-operator HTTP transport.
