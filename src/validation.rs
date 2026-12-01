@@ -3,6 +3,7 @@
 use opendal::Entry;
 
 use crate::listing::ListOptions;
+use crate::path_utils::folder_prefix;
 use crate::{Error, FsDeleteOptions, Result, S3DeleteOptions};
 
 impl S3DeleteOptions {
@@ -70,7 +71,7 @@ pub(crate) fn validate_entry(directory: &str, entry: &Entry) -> Result<()> {
     if path == directory && entry.metadata().mode().is_dir() {
         return Ok(());
     }
-    let prefix = if directory == "/" { "" } else { directory };
+    let prefix = folder_prefix(directory);
     let child = path.strip_prefix(prefix).unwrap_or("");
     let name = if entry.metadata().mode().is_dir() {
         child.strip_suffix('/').unwrap_or("")

@@ -2,7 +2,7 @@ use futures::{TryStreamExt, stream};
 use globset::{GlobBuilder, GlobMatcher};
 use opendal::{Lister, Operator};
 
-use crate::path_utils::normalize_folder;
+use crate::path_utils::{folder_prefix, normalize_folder};
 use crate::validation::{validate_concurrency, validate_entry, validate_folder};
 use crate::{Handler, Result};
 
@@ -75,11 +75,7 @@ impl FileLister {
     /// drop the handler to abort its worker, or call `finish` to drain it.
     pub async fn handle(&mut self, handler: &dyn Handler, concurrency: usize) -> Result<()> {
         validate_concurrency(concurrency)?;
-        let prefix = if self.folder == "/" {
-            String::new()
-        } else {
-            self.folder.clone()
-        };
+        let prefix = folder_prefix(&self.folder).to_owned();
         let result = stream::try_unfold(self, |listing| async move {
             Ok(listing.next_file().await?.map(|file| (file, listing)))
         })
@@ -103,7 +99,7 @@ impl FileLister {
             if !entry.metadata().mode().is_file() {
                 continue;
             }
-            let prefix = if self.folder == "/" { "" } else { &self.folder };
+            let prefix = folder_prefix(&self.folder);
             let path = entry
                 .path()
                 .strip_prefix(prefix)
