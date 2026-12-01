@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use tokio::fs::File;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::Result;
@@ -28,27 +28,33 @@ pub trait Handler: Send + Sync {
     }
 }
 
-/// Write paths, one per line, to a local file for dry runs.
+/// Write paths, one per line, to a local file or stdout for dry runs.
 /// Paths include the selected folder. Concurrent calls have no defined order.
 pub struct LogHandler {
-    file: Mutex<File>,
+    writer: Mutex<Box<dyn AsyncWrite + Unpin + Send>>,
 }
 
 impl LogHandler {
     /// Create or truncate the output file. Keep it outside the selected folder.
     pub async fn new(path: impl AsRef<Path>) -> Result<Self> {
         Ok(Self {
-            file: Mutex::new(File::create(path).await?),
+            writer: Mutex::new(Box::new(File::create(path).await?)),
         })
+    }
+
+    pub fn stdout() -> Self {
+        Self {
+            writer: Mutex::new(Box::new(tokio::io::stdout())),
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl Handler for LogHandler {
     async fn handle(&self, path: &str) -> Result<()> {
-        let mut file = self.file.lock().await;
-        file.write_all(format!("{path}\n").as_bytes()).await?;
-        file.flush().await?;
+        let mut writer = self.writer.lock().await;
+        writer.write_all(format!("{path}\n").as_bytes()).await?;
+        writer.flush().await?;
         Ok(())
     }
 }

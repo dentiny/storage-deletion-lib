@@ -3,6 +3,33 @@
 Async recursive file selection, deletion, and dry-run logging using OpenDAL and
 Tokio. Requires Rust 1.91.
 
+The workspace contains two independently publishable crates:
+
+- `storage-deletion-lib` at the repository root: selection and handlers.
+- `storage-deletion-cli` in `cli/`: the `storage-deletion` binary.
+
+The CLI defaults to dry run, using only `LogHandler`. Paths go to stdout unless
+`--log-file` is supplied. Set `--dry-run=false` to use only the FS or S3 deletion
+handler. The CLI does not use `MixedHandler`.
+`--folder` is required and has no default.
+
+```sh
+storage-deletion fs /data --folder logs --glob '**/*.log'
+storage-deletion s3 my-bucket --folder logs --log-file /tmp/selected.txt
+storage-deletion fs /data --folder logs --glob '**/*.log' --dry-run=false
+storage-deletion s3 my-bucket --folder logs --dry-run=false --batch-size 512 --queue-size 1024 --concurrency 4
+```
+
+S3 credentials use OpenDAL's default credential discovery. `--endpoint` supports
+S3-compatible services, and `--region` defaults to `us-east-1`.
+
+Publish the library first, then the CLI, which depends on its published version:
+
+```sh
+cargo publish -p storage-deletion-lib
+cargo publish -p storage-deletion-cli
+```
+
 Pass a configured OpenDAL `Operator` and a folder relative to its root:
 
 ```rust
@@ -62,4 +89,5 @@ Local filesystem setup and cleanup use `tokio::fs`.
 
 ```sh
 cargo test --locked --test listing
+cargo test --locked -p storage-deletion-cli
 ```
