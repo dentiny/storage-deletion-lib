@@ -30,6 +30,7 @@ const KEYS: &[&str] = &[
     "target/sub/b.txt",
     "target/sub/d.txt",
     "target/sub/deep/e.txt",
+    "target/skip/ignore.json",
     "target2/skip.txt",
 ];
 
@@ -62,6 +63,32 @@ async fn logged_paths(path: &Path) -> anyhow::Result<BTreeSet<String>> {
     let log = fs::read_to_string(path).await?;
     assert_eq!(log.lines().count(), 4);
     Ok(log.lines().map(str::to_owned).collect())
+}
+
+async fn assert_pruned_listing(operator: Operator) -> anyhow::Result<()> {
+    let mut files = FileLister::new(
+        operator,
+        "target",
+        ListOptions {
+            glob: Some("sub/*.txt".into()),
+            backend_page_size: 1,
+            list_concurrency: 1,
+            queue_size: 1,
+        },
+    )
+    .await?;
+    let mut paths = BTreeSet::new();
+    while let Some(file) = files.next_file().await? {
+        paths.insert(file.path);
+    }
+    assert_eq!(
+        paths,
+        ["sub/b.txt", "sub/d.txt"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
+    Ok(())
 }
 
 async fn assert_handlers(
@@ -114,10 +141,9 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
         fs::create_dir_all(path.parent().unwrap()).await?;
         fs::write(path, b"data").await?;
     }
-    #[cfg(unix)]
-    fs::symlink("sub", root.join("target/latest")).await?;
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
+    assert_pruned_listing(operator.clone()).await?;
     let failed = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
     let (sender, receiver) = mpsc::channel(1);
     sender
@@ -154,8 +180,36 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn local_fs_directory_symlink_is_not_traversed() -> anyhow::Result<()> {
+    let root = temp_path();
+    fs::create_dir_all(root.join("target/sub")).await?;
+    fs::write(root.join("target/sub/a.txt"), b"data").await?;
+    fs::symlink("sub", root.join("target/latest")).await?;
+    let builder = services::Fs::default().root(root.to_str().unwrap());
+    let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
+    let mut files = selected_files(operator).await?;
+    let mut paths = BTreeSet::new();
+    // Collect the result before cleanup, including when the backend fails.
+    let result = async {
+        while let Some(file) = files.next_file().await? {
+            paths.insert(file.path);
+        }
+        Ok::<_, Error>(())
+    }
+    .await;
+    fs::remove_dir_all(root).await?;
+    result?;
+    assert_eq!(paths, BTreeSet::from(["sub/a.txt".to_owned()]));
+    Ok(())
+}
+
 /// List a fixed snapshot and record each S3 delete request's keys.
-struct S3Fixture(Arc<Mutex<Vec<Vec<String>>>>);
+struct S3Fixture {
+    deleted: Arc<Mutex<Vec<Vec<String>>>>,
+    listed: Arc<Mutex<Vec<String>>>,
+}
 
 #[async_trait::async_trait]
 impl S3 for S3Fixture {
@@ -165,6 +219,7 @@ impl S3 for S3Fixture {
     ) -> S3Result<S3Response<ListObjectsV2Output>> {
         let input = request.input;
         let prefix = input.prefix.as_deref().unwrap();
+        self.listed.lock().await.push(prefix.to_owned());
         assert!(prefix.starts_with("target/"));
         assert_eq!(input.max_keys, Some(1));
         assert_eq!(input.delimiter.as_deref(), Some("/"));
@@ -210,7 +265,7 @@ impl S3 for S3Fixture {
         &self,
         request: S3Request<DeleteObjectInput>,
     ) -> S3Result<S3Response<DeleteObjectOutput>> {
-        self.0.lock().await.push(vec![request.input.key]);
+        self.deleted.lock().await.push(vec![request.input.key]);
         Ok(S3Response::new(DeleteObjectOutput::default()))
     }
 
@@ -219,7 +274,7 @@ impl S3 for S3Fixture {
         request: S3Request<DeleteObjectsInput>,
     ) -> S3Result<S3Response<DeleteObjectsOutput>> {
         assert_eq!(request.input.delete.quiet, Some(true));
-        self.0.lock().await.push(
+        self.deleted.lock().await.push(
             request
                 .input
                 .delete
@@ -243,7 +298,11 @@ impl Drop for Server {
 async fn s3_listing_and_handlers() -> anyhow::Result<()> {
     opendal::install_default();
     let deleted = Arc::new(Mutex::new(Vec::new()));
-    let mut builder = S3ServiceBuilder::new(S3Fixture(deleted.clone()));
+    let listed = Arc::new(Mutex::new(Vec::new()));
+    let mut builder = S3ServiceBuilder::new(S3Fixture {
+        deleted: deleted.clone(),
+        listed: listed.clone(),
+    });
     builder.set_auth(SimpleAuth::from_single(
         "test-access-key",
         "test-secret-key",
@@ -272,6 +331,14 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             .disable_config_load()
             .disable_ec2_metadata(),
     )?;
+    assert_pruned_listing(operator.clone()).await?;
+    assert_eq!(
+        listed.lock().await.iter().cloned().collect::<BTreeSet<_>>(),
+        ["target/", "target/sub/"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
     let log_path = temp_path();
     let expected = assert_handlers(
         operator.clone(),

@@ -98,4 +98,82 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn generated_paths_agree_with_globset_and_keep_matching_ancestors() -> Result<()> {
+        let components = [
+            "a",
+            "b",
+            "x",
+            "a.txt",
+            "b.log",
+            "模型",
+            "line\nbreak",
+            "[raw]",
+            "a1",
+        ];
+        let mut paths = vec![String::new()];
+        let mut level = vec![String::new()];
+        for _ in 0..3 {
+            level = level
+                .iter()
+                .flat_map(|parent| {
+                    components.iter().map(move |name| {
+                        if parent.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{parent}/{name}")
+                        }
+                    })
+                })
+                .collect();
+            paths.extend(level.iter().cloned());
+        }
+        for pattern in [
+            "",
+            "*",
+            "?",
+            "**",
+            "a",
+            "a/**",
+            "a/*",
+            "a/*/*.txt",
+            "a/**/x",
+            "**/*.txt",
+            "**/a/**",
+            "{a,b}/**",
+            "{a/**,b/*.log}",
+            "{a,b/x}/**",
+            "[ab]*/**",
+            "[!a]*/**",
+            "a[1-2]/**",
+            r"\[raw\]/**",
+            "模型/**",
+            "**/模型/*",
+            "line\nbreak/**",
+            "**/{a.txt,b.log}",
+            "**/a?",
+            "a/**/b/**",
+        ] {
+            let glob = SelectionGlob::new(pattern)?;
+            let reference = GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .backslash_escape(true)
+                .build()?
+                .compile_matcher();
+            for path in &paths {
+                let matches = reference.is_match(path);
+                assert_eq!(glob.is_match(path), matches, "{pattern:?}: {path:?}");
+                if matches {
+                    for (index, _) in path.match_indices('/') {
+                        assert!(
+                            glob.may_match_descendant(&path[..=index]),
+                            "{pattern:?}: {path:?}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
