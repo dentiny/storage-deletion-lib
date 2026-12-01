@@ -6,9 +6,11 @@ use tokio::fs::File;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use crate::{Result, SelectedFile};
+use futures::future::try_join_all;
+use tokio::sync::mpsc;
 
-mod background;
+use crate::{DEFAULT_PROGRESS_INTERVAL, Error, FileQueue, Result};
+
 mod fs;
 mod s3;
 mod stats;
@@ -22,16 +24,10 @@ use stats::Stats;
 /// Implementations may be called concurrently for different files.
 #[async_trait::async_trait]
 pub trait Handler: Send + Sync {
-    /// Accept a file with an operator-relative path and its listed size.
-    /// Buffered handlers may defer the operation until `finish`.
-    async fn handle(&self, file: &SelectedFile) -> Result<()>;
+    /// Consume the shared file queue until all list tasks finish.
+    async fn handle(&self, files: FileQueue) -> Result<()>;
 
-    /// Complete accepted operations. Call after all `handle` calls have ended.
-    async fn finish(&self) -> Result<()> {
-        Ok(())
-    }
-
-    /// Completed work so far. Call after `finish` for final statistics.
+    /// Completed work so far. Call after `handle` for final statistics.
     async fn summary(&self) -> Vec<HandlerSummary> {
         Vec::new()
     }
@@ -42,6 +38,7 @@ pub trait Handler: Send + Sync {
 pub struct LogHandler {
     writer: Mutex<Box<dyn AsyncWrite + Unpin + Send>>,
     stats: Stats,
+    progress_interval: u64,
 }
 
 impl LogHandler {
@@ -50,6 +47,7 @@ impl LogHandler {
         Ok(Self {
             writer: Mutex::new(Box::new(File::create(path).await?)),
             stats: Stats::new("log"),
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
         })
     }
 
@@ -57,19 +55,31 @@ impl LogHandler {
         Self {
             writer: Mutex::new(Box::new(tokio::io::stdout())),
             stats: Stats::new("log"),
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
         }
+    }
+
+    /// Set files between dry-run progress logs; defaults to 500, must be positive.
+    pub fn with_progress_interval(mut self, interval: u64) -> Result<Self> {
+        crate::validation::validate_progress_interval(interval)?;
+        self.progress_interval = interval;
+        Ok(self)
     }
 }
 
 #[async_trait::async_trait]
 impl Handler for LogHandler {
-    async fn handle(&self, file: &SelectedFile) -> Result<()> {
+    async fn handle(&self, mut files: FileQueue) -> Result<()> {
         let mut writer = self.writer.lock().await;
-        writer
-            .write_all(format!("{}\n", file.path).as_bytes())
-            .await?;
-        writer.flush().await?;
-        self.stats.record(std::slice::from_ref(file)).await;
+        while let Some(file) = files.recv().await? {
+            writer
+                .write_all(format!("{}\n", file.path).as_bytes())
+                .await?;
+            writer.flush().await?;
+            self.stats
+                .record_logged(std::slice::from_ref(&file), self.progress_interval)
+                .await;
+        }
         Ok(())
     }
 
@@ -78,9 +88,8 @@ impl Handler for LogHandler {
     }
 }
 
-/// Apply handlers in vector order for each file, stopping on the first error.
-/// Earlier operations are not rolled back if a later handler fails.
-/// Buffered handlers defer I/O; vector order only orders acceptance of a path.
+/// Fan out each file to bounded child queues in vector order.
+/// Each child consumes independently; completed work is not rolled back.
 pub struct MixedHandler {
     handlers: Vec<Box<dyn Handler>>,
 }
@@ -93,22 +102,29 @@ impl MixedHandler {
 
 #[async_trait::async_trait]
 impl Handler for MixedHandler {
-    async fn handle(&self, file: &SelectedFile) -> Result<()> {
+    async fn handle(&self, mut files: FileQueue) -> Result<()> {
+        let mut senders = Vec::new();
+        let mut consumers = Vec::new();
         for handler in &self.handlers {
-            handler.handle(file).await?;
+            let (sender, receiver) = mpsc::channel(files.capacity());
+            senders.push(sender);
+            consumers.push(handler.handle(FileQueue::new(receiver, None)));
+        }
+        let distribute = async move {
+            while let Some(file) = files.recv().await? {
+                for sender in &senders {
+                    if sender.send(Ok(file.clone())).await.is_err() {
+                        return Ok::<_, Error>(false);
+                    }
+                }
+            }
+            Ok(true)
+        };
+        let (complete, _) = futures::try_join!(distribute, try_join_all(consumers))?;
+        if !complete {
+            return Err(Error::handler_closed());
         }
         Ok(())
-    }
-
-    async fn finish(&self) -> Result<()> {
-        let mut result = Ok(());
-        for handler in &self.handlers {
-            let finished = handler.finish().await;
-            if result.is_ok() {
-                result = finished;
-            }
-        }
-        result
     }
 
     /// Report children separately instead of counting each file multiple times.

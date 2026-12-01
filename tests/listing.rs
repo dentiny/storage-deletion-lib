@@ -8,19 +8,19 @@ use hyper_util::server::conn::auto::Builder;
 use opendal::{Operator, services};
 use s3s::auth::SimpleAuth;
 use s3s::dto::{
-    DeleteObjectInput, DeleteObjectOutput, DeleteObjectsInput, DeleteObjectsOutput,
+    CommonPrefix, DeleteObjectInput, DeleteObjectOutput, DeleteObjectsInput, DeleteObjectsOutput,
     ListObjectsV2Input, ListObjectsV2Output, Object,
 };
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
 use storage_deletion_lib::{
-    Error, FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions, LogHandler,
-    MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
+    Error, FileLister, FileQueue, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions,
+    LogHandler, MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
 };
 use tokio::{
     fs,
     net::TcpListener,
-    sync::Mutex,
+    sync::{Mutex, mpsc},
     task::{JoinHandle, JoinSet},
 };
 
@@ -30,6 +30,7 @@ const KEYS: &[&str] = &[
     "target/sub/b.txt",
     "target/sub/d.txt",
     "target/sub/deep/e.txt",
+    "target/skip/ignore.json",
     "target2/skip.txt",
 ];
 
@@ -51,6 +52,9 @@ async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<File
         ListOptions {
             glob: Some("**/*.txt".into()),
             backend_page_size: 1,
+            list_concurrency: 2,
+            queue_size: 1,
+            progress_interval: 2,
         },
     )
     .await
@@ -60,6 +64,35 @@ async fn logged_paths(path: &Path) -> anyhow::Result<BTreeSet<String>> {
     let log = fs::read_to_string(path).await?;
     assert_eq!(log.lines().count(), 4);
     Ok(log.lines().map(str::to_owned).collect())
+}
+
+async fn assert_pruned_listing(operator: Operator) -> anyhow::Result<()> {
+    let mut files = FileLister::new(
+        operator,
+        "target",
+        ListOptions {
+            glob: Some("sub/*.txt".into()),
+            backend_page_size: 1,
+            list_concurrency: 1,
+            queue_size: 1,
+            progress_interval: 2,
+        },
+    )
+    .await?;
+    let progress = files.progress();
+    let mut paths = BTreeSet::new();
+    while let Some(file) = files.next_file().await? {
+        paths.insert(file.path);
+    }
+    assert_eq!(
+        paths,
+        ["sub/b.txt", "sub/d.txt"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(progress.listed_files(), 4);
+    Ok(())
 }
 
 async fn assert_handlers(
@@ -76,13 +109,11 @@ async fn assert_handlers(
     .map(str::to_owned)
     .into_iter()
     .collect();
-    let logger = LogHandler::new(log_path).await?;
-    let mut files = selected_files(operator.clone()).await?;
-    assert!(matches!(
-        files.handle(&logger, 0).await,
-        Err(Error::InvalidOption(_))
-    ));
-    files.handle(&logger, 2).await?;
+    let logger = LogHandler::new(log_path).await?.with_progress_interval(2)?;
+    let files = selected_files(operator.clone()).await?;
+    let progress = files.progress();
+    files.handle(&logger).await?;
+    assert_eq!(progress.listed_files(), 6);
     let summary = logger.summary().await;
     assert_eq!((summary[0].files, summary[0].total_bytes), (4, 16));
     assert_eq!(logged_paths(log_path).await?, expected);
@@ -98,7 +129,7 @@ async fn assert_handlers(
     drop(logger);
 
     let handler = MixedHandler::new(vec![Box::new(LogHandler::new(log_path).await?), deletion]);
-    selected_files(operator).await?.handle(&handler, 2).await?;
+    selected_files(operator).await?.handle(&handler).await?;
     let summaries = handler.summary().await;
     assert_eq!(summaries.len(), 2);
     for summary in summaries {
@@ -118,14 +149,20 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     }
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
+    assert_pruned_listing(operator.clone()).await?;
     let failed = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
-    failed
-        .handle(&SelectedFile {
+    let (sender, receiver) = mpsc::channel(1);
+    sender
+        .send(Ok(SelectedFile {
             path: "target".to_owned(),
             size: 0,
-        })
+        }))
         .await?;
-    assert!(matches!(failed.finish().await, Err(Error::Storage(_))));
+    drop(sender);
+    assert!(matches!(
+        failed.handle(FileQueue::from_receiver(receiver)).await,
+        Err(Error::Storage(_))
+    ));
     assert_eq!(failed.summary().await[0].files, 0);
 
     let deleted = assert_handlers(
@@ -134,8 +171,8 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
         Box::new(FsDeletionHandler::new(
             operator,
             FsDeleteOptions {
-                queue_size: 3,
                 concurrency: 2,
+                progress_interval: 2,
             },
         )?),
     )
@@ -153,7 +190,10 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
 }
 
 /// List a fixed snapshot and record each S3 delete request's keys.
-struct S3Fixture(Arc<Mutex<Vec<Vec<String>>>>);
+struct S3Fixture {
+    deleted: Arc<Mutex<Vec<Vec<String>>>>,
+    listed: Arc<Mutex<Vec<String>>>,
+}
 
 #[async_trait::async_trait]
 impl S3 for S3Fixture {
@@ -162,25 +202,43 @@ impl S3 for S3Fixture {
         request: S3Request<ListObjectsV2Input>,
     ) -> S3Result<S3Response<ListObjectsV2Output>> {
         let input = request.input;
-        assert_eq!(input.prefix.as_deref(), Some("target/"));
+        let prefix = input.prefix.as_deref().unwrap();
+        self.listed.lock().await.push(prefix.to_owned());
+        assert!(prefix.starts_with("target/"));
         assert_eq!(input.max_keys, Some(1));
-        assert!(input.delimiter.as_deref().is_none_or(str::is_empty));
+        assert_eq!(input.delimiter.as_deref(), Some("/"));
         let index: usize = input
             .continuation_token
             .as_deref()
             .map_or(0, |token| token.parse().unwrap());
-        let keys: Vec<_> = KEYS
+        let keys: BTreeSet<_> = KEYS
             .iter()
-            .filter(|key| key.starts_with("target/"))
+            .filter_map(|key| {
+                let relative = key.strip_prefix(prefix)?;
+                Some(match relative.split_once('/') {
+                    Some((directory, _)) => format!("{prefix}{directory}/"),
+                    None => key.to_string(),
+                })
+            })
             .collect();
+        let keys: Vec<_> = keys.into_iter().collect();
         let next = (index + 1 < keys.len()).then(|| (index + 1).to_string());
+        let key = &keys[index];
+        let directory = key.ends_with('/');
         Ok(S3Response::new(ListObjectsV2Output {
-            contents: Some(vec![Object {
-                key: Some(keys[index].to_string()),
-                size: Some(4),
-                last_modified: Some(UNIX_EPOCH.into()),
-                ..Default::default()
-            }]),
+            common_prefixes: directory.then(|| {
+                vec![CommonPrefix {
+                    prefix: Some(key.clone()),
+                }]
+            }),
+            contents: (!directory).then(|| {
+                vec![Object {
+                    key: Some(key.clone()),
+                    size: Some(4),
+                    last_modified: Some(UNIX_EPOCH.into()),
+                    ..Default::default()
+                }]
+            }),
             is_truncated: Some(next.is_some()),
             next_continuation_token: next,
             ..Default::default()
@@ -191,7 +249,7 @@ impl S3 for S3Fixture {
         &self,
         request: S3Request<DeleteObjectInput>,
     ) -> S3Result<S3Response<DeleteObjectOutput>> {
-        self.0.lock().await.push(vec![request.input.key]);
+        self.deleted.lock().await.push(vec![request.input.key]);
         Ok(S3Response::new(DeleteObjectOutput::default()))
     }
 
@@ -200,7 +258,7 @@ impl S3 for S3Fixture {
         request: S3Request<DeleteObjectsInput>,
     ) -> S3Result<S3Response<DeleteObjectsOutput>> {
         assert_eq!(request.input.delete.quiet, Some(true));
-        self.0.lock().await.push(
+        self.deleted.lock().await.push(
             request
                 .input
                 .delete
@@ -224,7 +282,11 @@ impl Drop for Server {
 async fn s3_listing_and_handlers() -> anyhow::Result<()> {
     opendal::install_default();
     let deleted = Arc::new(Mutex::new(Vec::new()));
-    let mut builder = S3ServiceBuilder::new(S3Fixture(deleted.clone()));
+    let listed = Arc::new(Mutex::new(Vec::new()));
+    let mut builder = S3ServiceBuilder::new(S3Fixture {
+        deleted: deleted.clone(),
+        listed: listed.clone(),
+    });
     builder.set_auth(SimpleAuth::from_single(
         "test-access-key",
         "test-secret-key",
@@ -253,6 +315,14 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             .disable_config_load()
             .disable_ec2_metadata(),
     )?;
+    assert_pruned_listing(operator.clone()).await?;
+    assert_eq!(
+        listed.lock().await.iter().cloned().collect::<BTreeSet<_>>(),
+        ["target/", "target/sub/"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
     let log_path = temp_path();
     let expected = assert_handlers(
         operator.clone(),
@@ -261,6 +331,7 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             operator,
             S3DeleteOptions {
                 batch_size: 3,
+                progress_interval: 2,
                 ..Default::default()
             },
         )?),

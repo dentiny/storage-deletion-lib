@@ -66,11 +66,8 @@ impl Error {
     #[track_caller]
     pub(crate) fn background_with_source(source: tokio::task::JoinError) -> Self {
         Self::Handler(
-            ErrorStruct::new(
-                "background deletion failed".to_owned(),
-                ErrorStatus::Permanent,
-            )
-            .with_source(source),
+            ErrorStruct::new("background task failed".to_owned(), ErrorStatus::Permanent)
+                .with_source(source),
         )
     }
 
@@ -110,6 +107,16 @@ impl Error {
 impl From<globset::Error> for Error {
     #[track_caller]
     fn from(source: globset::Error) -> Self {
+        Self::InvalidGlob(
+            ErrorStruct::new("invalid selection glob".to_owned(), ErrorStatus::Permanent)
+                .with_source(source),
+        )
+    }
+}
+
+impl From<regex_automata::dfa::dense::BuildError> for Error {
+    #[track_caller]
+    fn from(source: regex_automata::dfa::dense::BuildError) -> Self {
         Self::InvalidGlob(
             ErrorStruct::new("invalid selection glob".to_owned(), ErrorStatus::Permanent)
                 .with_source(source),

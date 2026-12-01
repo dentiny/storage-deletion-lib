@@ -9,6 +9,7 @@ mod error_struct;
 mod handler;
 mod listing;
 mod path_utils;
+mod progress;
 mod validation;
 
 pub use error::{Error, Result};
@@ -17,4 +18,5 @@ pub use handler::{
     FsDeleteOptions, FsDeletionHandler, Handler, HandlerSummary, LogHandler, MixedHandler,
     S3DeleteOptions, S3DeletionHandler,
 };
-pub use listing::{FileLister, ListOptions, SelectedFile};
+pub use listing::{FileLister, FileQueue, ListOptions, SelectedFile};
+pub use progress::{DEFAULT_PROGRESS_INTERVAL, ListProgress};
