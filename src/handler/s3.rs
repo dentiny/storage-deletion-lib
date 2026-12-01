@@ -10,9 +10,16 @@ pub struct S3DeleteOptions {
     pub batch_size: usize,
 }
 
+impl S3DeleteOptions {
+    /// Maximum number of objects in one S3 delete batch.
+    pub const MAX_BATCH_SIZE: usize = 1000;
+}
+
 impl Default for S3DeleteOptions {
     fn default() -> Self {
-        Self { batch_size: 1000 }
+        Self {
+            batch_size: Self::MAX_BATCH_SIZE,
+        }
     }
 }
 

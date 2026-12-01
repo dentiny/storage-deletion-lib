@@ -11,10 +11,10 @@ impl S3DeleteOptions {
         if self.batch_size == 0 {
             return Err(Error::invalid_option("batch_size"));
         }
-        if self.batch_size > 1000 {
+        if self.batch_size > Self::MAX_BATCH_SIZE {
             return Err(Error::invalid_option_with_reason(
                 "batch_size",
-                "must not exceed 1000",
+                &format!("must not exceed {}", Self::MAX_BATCH_SIZE),
             ));
         }
         Ok(())
