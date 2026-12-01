@@ -17,7 +17,10 @@ impl S3DeleteOptions {
                 &format!("must not exceed {}", Self::MAX_BATCH_SIZE),
             ));
         }
-        Ok(())
+        if self.queue_size == 0 {
+            return Err(Error::invalid_option("queue_size"));
+        }
+        validate_concurrency(self.concurrency)
     }
 }
 

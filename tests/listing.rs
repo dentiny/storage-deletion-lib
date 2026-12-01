@@ -245,12 +245,17 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
         &log_path,
         Box::new(S3DeletionHandler::new(
             operator,
-            S3DeleteOptions { batch_size: 3 },
+            S3DeleteOptions {
+                batch_size: 3,
+                ..Default::default()
+            },
         )?),
     )
     .await?;
     let batches = deleted.lock().await;
-    assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [3, 1]);
+    let mut sizes: Vec<_> = batches.iter().map(Vec::len).collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [1, 3]);
     assert_eq!(
         batches.iter().flatten().cloned().collect::<BTreeSet<_>>(),
         expected

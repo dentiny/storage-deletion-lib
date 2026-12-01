@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 
 use crate::Result;
 
+mod background;
 mod fs;
 mod s3;
 

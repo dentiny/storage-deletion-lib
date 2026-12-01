@@ -25,6 +25,9 @@ pub enum Error {
     /// A local log file could not be opened or written.
     #[error(transparent)]
     Io(ErrorStruct),
+    /// A background deletion task failed or its queue is closed.
+    #[error(transparent)]
+    Handler(ErrorStruct),
 }
 
 /// Result type for file selection and handlers.
@@ -50,6 +53,25 @@ impl Error {
             format!("{name} {reason}"),
             ErrorStatus::Permanent,
         ))
+    }
+
+    #[track_caller]
+    pub(crate) fn handler_closed() -> Self {
+        Self::Handler(ErrorStruct::new(
+            "deletion queue is closed".to_owned(),
+            ErrorStatus::Permanent,
+        ))
+    }
+
+    #[track_caller]
+    pub(crate) fn background_with_source(source: tokio::task::JoinError) -> Self {
+        Self::Handler(
+            ErrorStruct::new(
+                "background deletion failed".to_owned(),
+                ErrorStatus::Permanent,
+            )
+            .with_source(source),
+        )
     }
 
     #[track_caller]
@@ -79,7 +101,8 @@ impl Error {
             | Self::InvalidGlob(inner)
             | Self::Storage(inner)
             | Self::UnexpectedEntry(inner)
-            | Self::Io(inner) => inner.status,
+            | Self::Io(inner)
+            | Self::Handler(inner) => inner.status,
         }
     }
 }
