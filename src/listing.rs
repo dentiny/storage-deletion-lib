@@ -2,7 +2,7 @@ use opendal::Operator;
 
 use crate::path_utils::{folder_prefix, normalize_folder};
 use crate::validation::validate_folder;
-use crate::{Handler, Result};
+use crate::{DEFAULT_PROGRESS_INTERVAL, Handler, ListProgress, Result};
 
 mod glob;
 mod queue;
@@ -22,6 +22,8 @@ pub struct ListOptions {
     /// Buffered files waiting for the handler; a full queue pauses producers.
     /// This bounds memory independently of directory-task concurrency.
     pub queue_size: usize,
+    /// Files examined between progress logs; must be positive.
+    pub progress_interval: u64,
 }
 
 impl Default for ListOptions {
@@ -31,6 +33,7 @@ impl Default for ListOptions {
             backend_page_size: 1024,
             list_concurrency: 128,
             queue_size: 1024,
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
         }
     }
 }
@@ -47,6 +50,7 @@ pub struct SelectedFile {
 pub struct FileLister {
     folder: String,
     queue: FileQueue,
+    progress: ListProgress,
 }
 
 impl FileLister {
@@ -54,8 +58,19 @@ impl FileLister {
         validate_folder(folder)?;
         options.validate()?;
         let folder = normalize_folder(folder);
-        let queue = traversal::Traversal::new(operator, folder.clone(), options)?.start();
-        Ok(Self { folder, queue })
+        let progress = ListProgress::new(options.progress_interval);
+        let queue =
+            traversal::Traversal::new(operator, folder.clone(), options, progress.clone())?.start();
+        Ok(Self {
+            folder,
+            queue,
+            progress,
+        })
+    }
+
+    /// Keep this handle to read progress after transferring the queue.
+    pub fn progress(&self) -> ListProgress {
+        self.progress.clone()
     }
 
     /// Transfer the shared queue to a handler and wait for it to drain.

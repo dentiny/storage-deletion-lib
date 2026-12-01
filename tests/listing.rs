@@ -54,6 +54,7 @@ async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<File
             backend_page_size: 1,
             list_concurrency: 2,
             queue_size: 1,
+            progress_interval: 2,
         },
     )
     .await
@@ -74,9 +75,11 @@ async fn assert_pruned_listing(operator: Operator) -> anyhow::Result<()> {
             backend_page_size: 1,
             list_concurrency: 1,
             queue_size: 1,
+            progress_interval: 2,
         },
     )
     .await?;
+    let progress = files.progress();
     let mut paths = BTreeSet::new();
     while let Some(file) = files.next_file().await? {
         paths.insert(file.path);
@@ -88,6 +91,7 @@ async fn assert_pruned_listing(operator: Operator) -> anyhow::Result<()> {
             .into_iter()
             .collect()
     );
+    assert_eq!(progress.listed_files(), 4);
     Ok(())
 }
 
@@ -105,9 +109,11 @@ async fn assert_handlers(
     .map(str::to_owned)
     .into_iter()
     .collect();
-    let logger = LogHandler::new(log_path).await?;
+    let logger = LogHandler::new(log_path).await?.with_progress_interval(2)?;
     let files = selected_files(operator.clone()).await?;
+    let progress = files.progress();
     files.handle(&logger).await?;
+    assert_eq!(progress.listed_files(), 6);
     let summary = logger.summary().await;
     assert_eq!((summary[0].files, summary[0].total_bytes), (4, 16));
     assert_eq!(logged_paths(log_path).await?, expected);
@@ -164,7 +170,10 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
         &root.join("dry-run.txt"),
         Box::new(FsDeletionHandler::new(
             operator,
-            FsDeleteOptions { concurrency: 2 },
+            FsDeleteOptions {
+                concurrency: 2,
+                progress_interval: 2,
+            },
         )?),
     )
     .await?;
@@ -322,6 +331,7 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             operator,
             S3DeleteOptions {
                 batch_size: 3,
+                progress_interval: 2,
                 ..Default::default()
             },
         )?),

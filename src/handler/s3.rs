@@ -2,12 +2,14 @@ use futures::TryStreamExt;
 use opendal::Operator;
 
 use super::stats::Stats;
-use crate::{FileQueue, Handler, HandlerSummary, Result};
+use crate::{DEFAULT_PROGRESS_INTERVAL, FileQueue, Handler, HandlerSummary, Result};
 
 #[derive(Clone, Debug)]
 pub struct S3DeleteOptions {
     pub batch_size: usize,
     pub concurrency: usize,
+    /// Confirmed deletions between progress logs; must be positive.
+    pub progress_interval: u64,
 }
 
 impl S3DeleteOptions {
@@ -19,6 +21,7 @@ impl Default for S3DeleteOptions {
         Self {
             batch_size: Self::MAX_BATCH_SIZE,
             concurrency: 4,
+            progress_interval: DEFAULT_PROGRESS_INTERVAL,
         }
     }
 }
@@ -51,7 +54,9 @@ impl Handler for S3DeletionHandler {
             .try_for_each_concurrent(self.options.concurrency, |batch| async move {
                 let paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
                 self.operator.delete_iter(paths).await?;
-                self.stats.record(&batch).await;
+                self.stats
+                    .record_deleted(&batch, self.options.progress_interval)
+                    .await;
                 Ok(())
             })
             .await

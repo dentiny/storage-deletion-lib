@@ -17,13 +17,15 @@ impl S3DeleteOptions {
                 &format!("must not exceed {}", Self::MAX_BATCH_SIZE),
             ));
         }
-        validate_concurrency(self.concurrency)
+        validate_concurrency(self.concurrency)?;
+        validate_progress_interval(self.progress_interval)
     }
 }
 
 impl FsDeleteOptions {
     pub fn validate(&self) -> Result<()> {
-        validate_concurrency(self.concurrency)
+        validate_concurrency(self.concurrency)?;
+        validate_progress_interval(self.progress_interval)
     }
 }
 
@@ -39,8 +41,15 @@ impl ListOptions {
         if self.queue_size == 0 {
             return Err(Error::invalid_option("queue_size"));
         }
-        Ok(())
+        validate_progress_interval(self.progress_interval)
     }
+}
+
+pub(crate) fn validate_progress_interval(interval: u64) -> Result<()> {
+    if interval == 0 {
+        return Err(Error::invalid_option("progress_interval"));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_concurrency(concurrency: usize) -> Result<()> {
