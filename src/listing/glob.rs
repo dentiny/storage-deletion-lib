@@ -10,6 +10,16 @@ use crate::Result;
 /// One anchored automaton for file matching and conservative directory pruning.
 pub(super) struct SelectionGlob(dense::DFA<Vec<u32>>);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DirectoryMatch {
+    /// No descendant can match.
+    None,
+    /// Descendants still need individual matching.
+    Possible,
+    /// Every descendant matches; children inherit this state.
+    All,
+}
+
 impl SelectionGlob {
     pub(super) fn new(pattern: &str) -> Result<Self> {
         let glob = GlobBuilder::new(pattern)
@@ -18,7 +28,11 @@ impl SelectionGlob {
             .build()?;
         let dfa = dense::Builder::new()
             .syntax(syntax::Config::new().utf8(false).dot_matches_new_line(true))
-            .configure(dense::Config::new().dfa_size_limit(Some(10 * (1 << 20))))
+            .configure(
+                dense::Config::new()
+                    .minimize(true)
+                    .dfa_size_limit(Some(10 * (1 << 20))),
+            )
             .build(glob.regex())?;
         Ok(Self(dfa))
     }
@@ -37,11 +51,24 @@ impl SelectionGlob {
             .is_match_state(self.0.next_eoi_state(self.state(path)))
     }
 
-    /// `directory` is folder-relative and ends in `/`. Do not signal end of
-    /// input: a descendant's path can still follow. Only a dead state proves
-    /// no extension can match; keeping any other state cannot lose matches.
-    pub(super) fn may_match_descendant(&self, directory: &str) -> bool {
-        !self.0.is_dead_state(self.state(directory))
+    /// Classify a folder-relative directory prefix, including its trailing `/`
+    /// (or the empty prefix for the scan root). Do not consume end of input.
+    pub(super) fn match_directory(&self, directory: &str) -> DirectoryMatch {
+        let state = self.state(directory);
+        if self.0.is_dead_state(state) {
+            DirectoryMatch::None
+        } else if self.matches_all_extensions(state) {
+            DirectoryMatch::All
+        } else {
+            DirectoryMatch::Possible
+        }
+    }
+
+    /// An accepting state that loops to itself for every byte matches every
+    /// suffix. Minimization merges equivalent states, avoiding a graph walk.
+    fn matches_all_extensions(&self, state: StateID) -> bool {
+        self.0.is_match_state(self.0.next_eoi_state(state))
+            && (u8::MIN..=u8::MAX).all(|byte| self.0.next_state(state, byte) == state)
     }
 }
 
@@ -51,22 +78,30 @@ mod tests {
 
     #[test]
     fn directory_prefixes_and_complete_files() -> Result<()> {
-        for (pattern, directory, possible, file) in [
-            ("a{1,2}*/**", "a10/run/", true, "a10/run/file"),
-            ("a{1,2}*/**", "a3/", false, "a1/file"),
-            ("logs/*/*.txt", "logs/a/", true, "logs/a/file.txt"),
-            ("logs/*/*.txt", "logs/a/b/", false, "logs/a/file.txt"),
-            ("**/*.txt", "any/deep/", true, "file.txt"),
-            ("logs/*.txt", "logs/sub/", false, "logs/file.txt"),
-            ("{x/**,y/[ab]/*.txt}", "y/c/", false, "y/a/x.txt"),
-            (r"\[raw\]/*.txt", "[raw]/", true, "[raw]/x.txt"),
-            ("模型/**/*.txt", "模型/子/", true, "模型/子/文.txt"),
-            ("**", "line\nbreak/", true, "line\nbreak/a"),
+        use DirectoryMatch::{All, None, Possible};
+        for (pattern, directory, expected, file) in [
+            ("*w3*/**", "3w3w/", All, "3w3w/a"),
+            ("*w3*", "3w3w/", None, "3w3w"),
+            ("*w3*/**/*.txt", "3w3w/", Possible, "3w3w/a.txt"),
+            ("a{1,2}*/**", "a10/run/", All, "a10/run/file"),
+            ("a{1,2}*/**", "a3/", None, "a1/file"),
+            ("logs/*/*.txt", "logs/a/", Possible, "logs/a/file.txt"),
+            ("logs/*/*.txt", "logs/a/b/", None, "logs/a/file.txt"),
+            ("**/*.txt", "any/deep/", Possible, "file.txt"),
+            ("logs/*.txt", "logs/sub/", None, "logs/file.txt"),
+            ("logs/*", "logs/", Possible, "logs/file"),
+            ("{x/**,y/[ab]/*.txt}", "y/c/", None, "y/a/x.txt"),
+            ("{x/**,y/[ab]/*.txt}", "x/deep/", All, "x/deep/file"),
+            (r"\[raw\]/*.txt", "[raw]/", Possible, "[raw]/x.txt"),
+            ("模型/**/*.txt", "模型/子/", Possible, "模型/子/文.txt"),
+            ("模型/**", "模型/", All, "模型/文.txt"),
+            ("**", "", All, "file"),
+            ("**", "line\nbreak/", All, "line\nbreak/a"),
         ] {
             let glob = SelectionGlob::new(pattern)?;
             assert_eq!(
-                glob.may_match_descendant(directory),
-                possible,
+                glob.match_directory(directory),
+                expected,
                 "{pattern}: {directory}"
             );
             assert!(glob.is_match(file), "{pattern}: {file}");
@@ -91,7 +126,7 @@ mod tests {
             }
             for (index, _) in file.match_indices('/') {
                 assert!(
-                    glob.may_match_descendant(&file[..=index]),
+                    glob.match_directory(&file[..=index]) != DirectoryMatch::None,
                     "{pattern}: {file}"
                 );
             }
@@ -164,12 +199,11 @@ mod tests {
             for path in &paths {
                 let matches = reference.is_match(path);
                 assert_eq!(glob.is_match(path), matches, "{pattern:?}: {path:?}");
-                if matches {
-                    for (index, _) in path.match_indices('/') {
-                        assert!(
-                            glob.may_match_descendant(&path[..=index]),
-                            "{pattern:?}: {path:?}"
-                        );
+                for (index, _) in path.match_indices('/') {
+                    match glob.match_directory(&path[..=index]) {
+                        DirectoryMatch::None => assert!(!matches, "{pattern:?}: {path:?}"),
+                        DirectoryMatch::All => assert!(matches, "{pattern:?}: {path:?}"),
+                        DirectoryMatch::Possible => {}
                     }
                 }
             }

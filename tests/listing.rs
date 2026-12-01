@@ -66,12 +66,17 @@ async fn logged_paths(path: &Path) -> anyhow::Result<BTreeSet<String>> {
     Ok(log.lines().map(str::to_owned).collect())
 }
 
-async fn assert_pruned_listing(operator: Operator) -> anyhow::Result<()> {
+async fn assert_glob_listing(
+    operator: Operator,
+    pattern: &str,
+    expected: &[&str],
+    examined: u64,
+) -> anyhow::Result<()> {
     let mut files = FileLister::new(
         operator,
         "target",
         ListOptions {
-            glob: Some("sub/*.txt".into()),
+            glob: Some(pattern.into()),
             backend_page_size: 1,
             list_concurrency: 1,
             queue_size: 1,
@@ -86,12 +91,9 @@ async fn assert_pruned_listing(operator: Operator) -> anyhow::Result<()> {
     }
     assert_eq!(
         paths,
-        ["sub/b.txt", "sub/d.txt"]
-            .map(str::to_owned)
-            .into_iter()
-            .collect()
+        expected.iter().map(|path| (*path).to_owned()).collect()
     );
-    assert_eq!(progress.listed_files(), 4);
+    assert_eq!(progress.listed_files(), examined);
     Ok(())
 }
 
@@ -149,7 +151,20 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     }
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
-    assert_pruned_listing(operator.clone()).await?;
+    assert_glob_listing(
+        operator.clone(),
+        "sub/*.txt",
+        &["sub/b.txt", "sub/d.txt"],
+        4,
+    )
+    .await?;
+    assert_glob_listing(
+        operator.clone(),
+        "sub/**",
+        &["sub/b.txt", "sub/d.txt", "sub/deep/e.txt"],
+        5,
+    )
+    .await?;
     let failed = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
     let (sender, receiver) = mpsc::channel(1);
     sender
@@ -315,7 +330,13 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             .disable_config_load()
             .disable_ec2_metadata(),
     )?;
-    assert_pruned_listing(operator.clone()).await?;
+    assert_glob_listing(
+        operator.clone(),
+        "sub/*.txt",
+        &["sub/b.txt", "sub/d.txt"],
+        4,
+    )
+    .await?;
     assert_eq!(
         listed.lock().await.iter().cloned().collect::<BTreeSet<_>>(),
         ["target/", "target/sub/"]
@@ -323,6 +344,13 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             .into_iter()
             .collect()
     );
+    assert_glob_listing(
+        operator.clone(),
+        "sub/**",
+        &["sub/b.txt", "sub/d.txt", "sub/deep/e.txt"],
+        5,
+    )
+    .await?;
     let log_path = temp_path();
     let expected = assert_handlers(
         operator.clone(),
