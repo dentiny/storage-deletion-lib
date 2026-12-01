@@ -7,3 +7,8 @@ pub(crate) fn normalize_folder(folder: &str) -> String {
         format!("{path}/")
     }
 }
+
+/// Prefix for operator-relative paths beneath a normalized folder.
+pub(crate) fn folder_prefix(folder: &str) -> &str {
+    if folder == "/" { "" } else { folder }
+}

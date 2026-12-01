@@ -1,10 +1,10 @@
-use futures::TryStreamExt;
+use futures::{TryStreamExt, stream};
 use globset::{GlobBuilder, GlobMatcher};
 use opendal::{Lister, Operator};
 
-use crate::Result;
-use crate::path_utils::normalize_folder;
-use crate::validation::{validate_entry, validate_folder};
+use crate::path_utils::{folder_prefix, normalize_folder};
+use crate::validation::{validate_concurrency, validate_entry, validate_folder};
+use crate::{Handler, Result};
 
 /// Options for recursive file selection.
 #[derive(Clone, Debug)]
@@ -68,6 +68,27 @@ impl FileLister {
         })
     }
 
+    /// Process remaining matching files with at most `concurrency` calls in flight.
+    /// Handlers receive operator-relative paths, including the selected folder.
+    /// Stops accepting files on error, then finishes accepted work. Completed
+    /// operations are not rolled back. Cancellation may leave partial work;
+    /// call `finish` to drain the handler, or drop it to abort its worker.
+    pub async fn handle(&mut self, handler: &dyn Handler, concurrency: usize) -> Result<()> {
+        validate_concurrency(concurrency)?;
+        let prefix = folder_prefix(&self.folder).to_owned();
+        let result = stream::try_unfold(self, |listing| async move {
+            Ok(listing.next_file().await?.map(|file| (file, listing)))
+        })
+        .map_ok(|file| format!("{prefix}{}", file.path))
+        .try_for_each_concurrent(
+            concurrency,
+            |path| async move { handler.handle(&path).await },
+        )
+        .await;
+        let finished = handler.finish().await;
+        result.and(finished)
+    }
+
     /// Return the next matching file, or `None` when listing is complete.
     pub async fn next_file(&mut self) -> Result<Option<SelectedFile>> {
         loop {
@@ -78,7 +99,7 @@ impl FileLister {
             if !entry.metadata().mode().is_file() {
                 continue;
             }
-            let prefix = if self.folder == "/" { "" } else { &self.folder };
+            let prefix = folder_prefix(&self.folder);
             let path = entry
                 .path()
                 .strip_prefix(prefix)

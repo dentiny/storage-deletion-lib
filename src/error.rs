@@ -1,10 +1,10 @@
-//! Errors returned by storage selection operations.
+//! Errors returned by file selection and handler operations.
 
 use thiserror::Error as ThisError;
 
 use crate::error_struct::{ErrorStatus, ErrorStruct};
 
-/// Errors from validating selection or listing storage.
+/// Errors from validating selection, accessing storage, or logging paths.
 #[derive(Clone, Debug, ThisError)]
 pub enum Error {
     /// The folder path is invalid.
@@ -16,15 +16,21 @@ pub enum Error {
     /// The optional selection glob could not be compiled.
     #[error(transparent)]
     InvalidGlob(ErrorStruct),
-    /// A backend failed while listing storage.
+    /// A backend failed while accessing storage.
     #[error(transparent)]
     Storage(ErrorStruct),
     /// A backend returned a path that is unsafe to traverse or select.
     #[error(transparent)]
     UnexpectedEntry(ErrorStruct),
+    /// A local log file could not be opened or written.
+    #[error(transparent)]
+    Io(ErrorStruct),
+    /// A background deletion task failed or its queue is closed.
+    #[error(transparent)]
+    Handler(ErrorStruct),
 }
 
-/// Result type for storage selection.
+/// Result type for file selection and handlers.
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
@@ -38,10 +44,34 @@ impl Error {
 
     #[track_caller]
     pub(crate) fn invalid_option(name: &str) -> Self {
+        Self::invalid_option_with_reason(name, "must be greater than zero")
+    }
+
+    #[track_caller]
+    pub(crate) fn invalid_option_with_reason(name: &str, reason: &str) -> Self {
         Self::InvalidOption(ErrorStruct::new(
-            format!("{name} must be greater than zero"),
+            format!("{name} {reason}"),
             ErrorStatus::Permanent,
         ))
+    }
+
+    #[track_caller]
+    pub(crate) fn handler_closed() -> Self {
+        Self::Handler(ErrorStruct::new(
+            "deletion queue is closed".to_owned(),
+            ErrorStatus::Permanent,
+        ))
+    }
+
+    #[track_caller]
+    pub(crate) fn background_with_source(source: tokio::task::JoinError) -> Self {
+        Self::Handler(
+            ErrorStruct::new(
+                "background deletion failed".to_owned(),
+                ErrorStatus::Permanent,
+            )
+            .with_source(source),
+        )
     }
 
     #[track_caller]
@@ -70,7 +100,9 @@ impl Error {
             | Self::InvalidOption(inner)
             | Self::InvalidGlob(inner)
             | Self::Storage(inner)
-            | Self::UnexpectedEntry(inner) => inner.status,
+            | Self::UnexpectedEntry(inner)
+            | Self::Io(inner)
+            | Self::Handler(inner) => inner.status,
         }
     }
 }
@@ -89,5 +121,15 @@ impl From<opendal::Error> for Error {
     #[track_caller]
     fn from(source: opendal::Error) -> Self {
         Self::storage_with_source("storage error", source)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    #[track_caller]
+    fn from(source: std::io::Error) -> Self {
+        Self::Io(
+            ErrorStruct::new("local log I/O error".to_owned(), ErrorStatus::Permanent)
+                .with_source(source),
+        )
     }
 }
