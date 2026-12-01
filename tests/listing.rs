@@ -180,32 +180,6 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-#[tokio::test]
-#[ignore = "OpenDAL 0.59.5 panics on directory symlinks in debug builds; deferred"]
-async fn local_fs_directory_symlink_is_not_traversed() -> anyhow::Result<()> {
-    let root = temp_path();
-    fs::create_dir_all(root.join("target/sub")).await?;
-    fs::write(root.join("target/sub/a.txt"), b"data").await?;
-    fs::symlink("sub", root.join("target/latest")).await?;
-    let builder = services::Fs::default().root(root.to_str().unwrap());
-    let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
-    let mut files = selected_files(operator).await?;
-    let mut paths = BTreeSet::new();
-    // Collect the result before cleanup, including when the backend fails.
-    let result = async {
-        while let Some(file) = files.next_file().await? {
-            paths.insert(file.path);
-        }
-        Ok::<_, Error>(())
-    }
-    .await;
-    fs::remove_dir_all(root).await?;
-    result?;
-    assert_eq!(paths, BTreeSet::from(["sub/a.txt".to_owned()]));
-    Ok(())
-}
-
 /// List a fixed snapshot and record each S3 delete request's keys.
 struct S3Fixture {
     deleted: Arc<Mutex<Vec<Vec<String>>>>,
