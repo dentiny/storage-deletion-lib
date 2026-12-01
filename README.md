@@ -76,6 +76,22 @@ partial S3 batch and waits for background work; create a new handler for another
 run. Dropping a handler aborts its worker. Errors and cancellation can leave
 partial work without rollback.
 
+Listing metadata supplies `SelectedFile::size` in bytes, without extra per-file
+stat requests for FS or S3. Handlers accept `&SelectedFile`, including an
+operator-relative path and its listed size. After `finish()`, call
+`handler.summary().await` to get file counts and total bytes for completed work.
+The log handler counts successful writes; deletion handlers count confirmed
+successful operations. S3 counts only fully successful batches, so partial
+successes from a failed batch are excluded. Sizes are listing snapshots, not
+measurements of reclaimed space. `MixedHandler` reports its children separately.
+
+The CLI prints summaries to stderr on completion, including after processing
+errors, keeping stdout available for dry-run paths:
+
+```text
+log: confirmed_files=4 total_bytes=16
+```
+
 The library has no Cargo feature switches. FS and S3 backends
 are enabled in OpenDAL. Before using HTTP storage, call
 `opendal::install_default()` or supply a per-operator HTTP transport.

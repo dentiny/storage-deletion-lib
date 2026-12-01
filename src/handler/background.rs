@@ -5,11 +5,11 @@ use futures::future::{BoxFuture, Shared};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::AbortHandle;
 
-use crate::{Error, Handler, Result};
+use crate::{Error, Handler, Result, SelectedFile};
 
 /// Shared bounded input and completion handling for deletion workers.
 pub(super) struct BackgroundQueue {
-    sender: Mutex<Option<mpsc::Sender<String>>>,
+    sender: Mutex<Option<mpsc::Sender<SelectedFile>>>,
     completion: Shared<BoxFuture<'static, Result<()>>>,
     abort: AbortHandle,
 }
@@ -17,7 +17,7 @@ pub(super) struct BackgroundQueue {
 impl BackgroundQueue {
     pub(super) fn new<F, Fut>(queue_size: usize, worker: F) -> Self
     where
-        F: FnOnce(mpsc::Receiver<String>) -> Fut,
+        F: FnOnce(mpsc::Receiver<SelectedFile>) -> Fut,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         let (sender, receiver) = mpsc::channel(queue_size);
@@ -36,10 +36,10 @@ impl BackgroundQueue {
 
 #[async_trait::async_trait]
 impl Handler for BackgroundQueue {
-    async fn handle(&self, path: &str) -> Result<()> {
+    async fn handle(&self, file: &SelectedFile) -> Result<()> {
         let sender = self.sender.lock().await.clone();
         if let Some(sender) = sender {
-            if sender.send(path.to_owned()).await.is_ok() {
+            if sender.send(file.clone()).await.is_ok() {
                 return Ok(());
             }
         }
@@ -64,25 +64,33 @@ mod tests {
     use super::*;
     use tokio::sync::oneshot;
 
+    fn file(path: &str) -> SelectedFile {
+        SelectedFile {
+            path: path.to_owned(),
+            size: 1,
+        }
+    }
+
     #[tokio::test]
     async fn background_progress_and_backpressure() -> Result<()> {
         let (started, started_rx) = oneshot::channel();
         let (release, release_rx) = oneshot::channel();
         let queue = BackgroundQueue::new(1, move |mut receiver| async move {
-            assert_eq!(receiver.recv().await.as_deref(), Some("first"));
+            assert_eq!(receiver.recv().await.unwrap().path, "first");
             started.send(()).unwrap();
             release_rx.await.unwrap();
             let mut paths = Vec::new();
             while let Some(path) = receiver.recv().await {
-                paths.push(path);
+                paths.push(path.path);
             }
             assert_eq!(paths, ["second", "third"]);
             Ok(())
         });
-        queue.handle("first").await?;
+        queue.handle(&file("first")).await?;
         started_rx.await.unwrap();
-        queue.handle("second").await?;
-        let pending = queue.handle("third");
+        queue.handle(&file("second")).await?;
+        let third = file("third");
+        let pending = queue.handle(&third);
         tokio::pin!(pending);
         assert!(futures::poll!(&mut pending).is_pending());
         release.send(()).unwrap();
@@ -90,7 +98,7 @@ mod tests {
         queue.finish().await?;
         queue.finish().await?;
         assert!(matches!(
-            queue.handle("later").await,
+            queue.handle(&file("later")).await,
             Err(Error::Handler(_))
         ));
         Ok(())

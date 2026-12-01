@@ -14,7 +14,7 @@ mod validation;
 pub use error::{Error, Result};
 pub use error_struct::{ErrorStatus, ErrorStruct};
 pub use handler::{
-    FsDeleteOptions, FsDeletionHandler, Handler, LogHandler, MixedHandler, S3DeleteOptions,
-    S3DeletionHandler,
+    FsDeleteOptions, FsDeletionHandler, Handler, HandlerSummary, LogHandler, MixedHandler,
+    S3DeleteOptions, S3DeletionHandler,
 };
 pub use listing::{FileLister, ListOptions, SelectedFile};
