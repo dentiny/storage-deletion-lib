@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -9,13 +10,18 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use opendal::{Operator, services};
 use s3s::auth::SimpleAuth;
-use s3s::dto::{ListObjectsV2Input, ListObjectsV2Output, Object};
+use s3s::dto::{
+    DeleteObjectInput, DeleteObjectOutput, ListObjectsV2Input, ListObjectsV2Output, Object,
+};
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
-use storage_deletion_lib::{FileLister, ListOptions};
+use storage_deletion_lib::{
+    DeletionHandler, Error, FileLister, ListOptions, LogHandler, MixedHandler,
+};
 use tokio::{
     fs,
     net::TcpListener,
+    sync::Mutex,
     task::{JoinHandle, JoinSet},
 };
 
@@ -29,16 +35,7 @@ const KEYS: &[&str] = &[
 ];
 
 async fn assert_listing(operator: Operator) {
-    let mut listing = FileLister::new(
-        operator,
-        "target",
-        ListOptions {
-            glob: Some("**/*.txt".into()),
-            backend_page_size: 1,
-        },
-    )
-    .await
-    .unwrap();
+    let mut listing = selected_files(operator).await.unwrap();
     let mut paths = BTreeSet::new();
     while let Some(file) = listing.next_file().await.unwrap() {
         assert!(paths.insert(file.path), "duplicate file");
@@ -52,13 +49,76 @@ async fn assert_listing(operator: Operator) {
     );
 }
 
-#[tokio::test]
-async fn local_fs_listing() -> anyhow::Result<()> {
-    let root = std::env::temp_dir().join(format!(
+fn temp_path() -> PathBuf {
+    std::env::temp_dir().join(format!(
         "storage-deletion-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<FileLister> {
+    FileLister::new(
+        operator,
+        "target",
+        ListOptions {
+            glob: Some("**/*.txt".into()),
+            backend_page_size: 1,
+        },
+    )
+    .await
+}
+
+async fn logged_paths(path: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let log = fs::read_to_string(path).await?;
+    let paths: Vec<String> = log
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<std::result::Result<_, _>>()?;
+    assert_eq!(paths.len(), 4);
+    Ok(paths.into_iter().collect())
+}
+
+async fn assert_handlers(operator: Operator, log_path: &Path) -> anyhow::Result<()> {
+    let logger = LogHandler::new(log_path).await?;
+    let mut files = selected_files(operator.clone()).await?;
+    assert!(matches!(
+        files.handle(&logger, 0).await,
+        Err(Error::InvalidOption(_))
     ));
+    files.handle(&logger, 2).await?;
+    let expected = logged_paths(log_path).await?;
+    assert_eq!(
+        expected,
+        [
+            "target/a.txt",
+            "target/sub/b.txt",
+            "target/sub/d.txt",
+            "target/sub/deep/e.txt"
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
+    );
+    // Logging and rejected concurrency must not remove any files.
+    assert_listing(operator.clone()).await;
+    drop(logger);
+
+    let handler = MixedHandler::new(vec![
+        Box::new(LogHandler::new(log_path).await?),
+        Box::new(DeletionHandler::new(operator.clone())),
+    ]);
+    selected_files(operator).await?.handle(&handler, 2).await?;
+    assert_eq!(logged_paths(log_path).await?, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
+    let root = temp_path();
     for key in KEYS {
         let path = root.join(key);
         fs::create_dir_all(path.parent().unwrap()).await?;
@@ -66,13 +126,27 @@ async fn local_fs_listing() -> anyhow::Result<()> {
     }
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
-    assert_listing(operator).await;
+    assert_listing(operator.clone()).await;
+    assert_handlers(operator.clone(), &root.join("dry-run.jsonl")).await?;
+    for key in KEYS {
+        let deleted = key.starts_with("target/") && key.ends_with(".txt");
+        assert_eq!(fs::try_exists(root.join(key)).await?, !deleted, "{key}");
+    }
+    let mut files = FileLister::new(operator.clone(), "/", ListOptions::default()).await?;
+    files.handle(&DeletionHandler::new(operator), 1).await?;
+    for key in KEYS {
+        assert!(!fs::try_exists(root.join(key)).await?, "{key}");
+    }
+    assert!(fs::try_exists(root.join("target/sub/deep")).await?);
     fs::remove_dir_all(root).await?;
     Ok(())
 }
 
-/// A listing-only S3 fixture serving one object per HTTP request.
-struct S3Fixture(Arc<AtomicUsize>);
+/// List a fixed snapshot, one object per request, and record individual deletes.
+struct S3Fixture {
+    calls: Arc<AtomicUsize>,
+    deleted: Arc<Mutex<BTreeSet<String>>>,
+}
 
 #[async_trait::async_trait]
 impl S3 for S3Fixture {
@@ -84,7 +158,7 @@ impl S3 for S3Fixture {
         assert_eq!(input.prefix.as_deref(), Some("target/"));
         assert_eq!(input.max_keys, Some(1));
         assert!(input.delimiter.as_deref().is_none_or(str::is_empty));
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let index: usize = input
             .continuation_token
             .as_deref()
@@ -106,6 +180,14 @@ impl S3 for S3Fixture {
             ..Default::default()
         }))
     }
+
+    async fn delete_object(
+        &self,
+        request: S3Request<DeleteObjectInput>,
+    ) -> S3Result<S3Response<DeleteObjectOutput>> {
+        assert!(self.deleted.lock().await.insert(request.input.key));
+        Ok(S3Response::new(DeleteObjectOutput::default()))
+    }
 }
 
 struct Server(JoinHandle<()>);
@@ -116,10 +198,14 @@ impl Drop for Server {
 }
 
 #[tokio::test]
-async fn s3_listing() -> anyhow::Result<()> {
+async fn s3_listing_and_handlers() -> anyhow::Result<()> {
     opendal::install_default();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut builder = S3ServiceBuilder::new(S3Fixture(calls.clone()));
+    let deleted = Arc::new(Mutex::new(BTreeSet::new()));
+    let mut builder = S3ServiceBuilder::new(S3Fixture {
+        calls: calls.clone(),
+        deleted: deleted.clone(),
+    });
     builder.set_auth(SimpleAuth::from_single(
         "test-access-key",
         "test-secret-key",
@@ -148,7 +234,12 @@ async fn s3_listing() -> anyhow::Result<()> {
             .disable_config_load()
             .disable_ec2_metadata(),
     )?;
-    assert_listing(operator).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_listing(operator.clone()).await;
+    assert!(deleted.lock().await.is_empty());
+    let log_path = temp_path();
+    assert_handlers(operator, &log_path).await?;
+    assert_eq!(*deleted.lock().await, logged_paths(&log_path).await?);
+    assert_eq!(calls.load(Ordering::SeqCst), 20);
+    fs::remove_file(log_path).await?;
     Ok(())
 }

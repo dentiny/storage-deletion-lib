@@ -1,4 +1,4 @@
-//! Validation for listing options, folder paths, and backend entries.
+//! Validation for options, folder paths, and backend entries.
 
 use opendal::Entry;
 
@@ -13,6 +13,13 @@ impl ListOptions {
         }
         Ok(())
     }
+}
+
+pub(crate) fn validate_concurrency(concurrency: usize) -> Result<()> {
+    if concurrency == 0 {
+        return Err(Error::invalid_option("concurrency"));
+    }
+    Ok(())
 }
 
 fn valid_components(path: &str) -> bool {

@@ -1,10 +1,10 @@
-use futures::TryStreamExt;
+use futures::{TryStreamExt, stream};
 use globset::{GlobBuilder, GlobMatcher};
 use opendal::{Lister, Operator};
 
-use crate::Result;
 use crate::path_utils::normalize_folder;
-use crate::validation::{validate_entry, validate_folder};
+use crate::validation::{validate_concurrency, validate_entry, validate_folder};
+use crate::{Handler, Result};
 
 /// Options for recursive file selection.
 #[derive(Clone, Debug)]
@@ -66,6 +66,28 @@ impl FileLister {
             matcher,
             lister,
         })
+    }
+
+    /// Process remaining matching files with at most `concurrency` calls in flight.
+    /// Handlers receive operator-relative paths, including the selected folder.
+    /// Errors stop processing; completed operations are not rolled back, and
+    /// cancelling this call may leave operations partially completed.
+    pub async fn handle(&mut self, handler: &dyn Handler, concurrency: usize) -> Result<()> {
+        validate_concurrency(concurrency)?;
+        let prefix = if self.folder == "/" {
+            String::new()
+        } else {
+            self.folder.clone()
+        };
+        stream::try_unfold(self, |listing| async move {
+            Ok(listing.next_file().await?.map(|file| (file, listing)))
+        })
+        .map_ok(|file| format!("{prefix}{}", file.path))
+        .try_for_each_concurrent(
+            concurrency,
+            |path| async move { handler.handle(&path).await },
+        )
+        .await
     }
 
     /// Return the next matching file, or `None` when listing is complete.
