@@ -114,6 +114,16 @@ impl From<globset::Error> for Error {
     }
 }
 
+impl From<regex_automata::dfa::dense::BuildError> for Error {
+    #[track_caller]
+    fn from(source: regex_automata::dfa::dense::BuildError) -> Self {
+        Self::InvalidGlob(
+            ErrorStruct::new("invalid selection glob".to_owned(), ErrorStatus::Permanent)
+                .with_source(source),
+        )
+    }
+}
+
 impl From<opendal::Error> for Error {
     #[track_caller]
     fn from(source: opendal::Error) -> Self {

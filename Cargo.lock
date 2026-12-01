@@ -2177,6 +2177,7 @@ dependencies = [
  "globset",
  "hyper-util",
  "opendal",
+ "regex-automata",
  "s3s",
  "serde",
  "serde_json",

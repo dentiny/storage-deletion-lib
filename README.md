@@ -62,9 +62,12 @@ subdirectories are dispatched as task slots become available. `list_concurrency`
 defaults to 128; `queue_size` defaults to 1024 and bounds files waiting for the
 handler. Both are tunable and must be positive. Directory discovery uses a
 separate pending-path queue so file backpressure cannot deadlock task dispatch.
-The single file glob is also reused to prune unrelated top-level directories
-for patterns like `voice_v3_e{1,2}*/**`. For more complex patterns, traversal
-keeps directories and filters complete file paths, so pruning cannot lose matches.
+One compiled glob automaton filters files and checks directory prefixes at every
+depth. A directory is skipped only when its folder-relative path, including the
+trailing `/`, reaches a dead state: no descendant can then match. Other states
+are kept conservatively. This uses globset's generated regex without parsing
+glob strings or guessing from whether the directory itself matches. Choose
+`--root` and `--folder` to limit the scan scope further.
 
 These limits solve different problems: `list_concurrency` caps directory work
 in flight; `queue_size` caps files already listed but not yet processed. A full

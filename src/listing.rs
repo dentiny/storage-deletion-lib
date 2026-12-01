@@ -4,6 +4,7 @@ use crate::path_utils::{folder_prefix, normalize_folder};
 use crate::validation::validate_folder;
 use crate::{Handler, Result};
 
+mod glob;
 mod queue;
 mod traversal;
 

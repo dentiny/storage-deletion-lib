@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
 use futures::TryStreamExt;
-use globset::{GlobBuilder, GlobMatcher};
 use opendal::Operator;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use super::{FileQueue, ListOptions};
+use super::{FileQueue, ListOptions, glob::SelectionGlob};
 use crate::path_utils::folder_prefix;
 use crate::validation::validate_entry;
 use crate::{Error, Result, SelectedFile};
@@ -16,9 +15,8 @@ pub(super) struct Traversal {
     operator: Operator,
     folder: String,
     options: ListOptions,
-    /// The one user glob. It matches complete folder-relative file paths.
-    /// `accepts_root_directory` reuses it for safe `component/**` pruning.
-    glob: Option<GlobMatcher>,
+    /// Matches files and checks whether directory prefixes can still match.
+    glob: Option<SelectionGlob>,
 }
 
 impl Traversal {
@@ -26,13 +24,7 @@ impl Traversal {
         let glob = options
             .glob
             .as_deref()
-            .map(|pattern| {
-                GlobBuilder::new(pattern)
-                    .literal_separator(true)
-                    .backslash_escape(true)
-                    .build()
-                    .map(|glob| glob.compile_matcher())
-            })
+            .map(SelectionGlob::new)
             .transpose()?;
         Ok(Self {
             operator,
@@ -76,25 +68,6 @@ impl Traversal {
         Ok(())
     }
 
-    /// For `component/**`, a directory path ending in `/` can be checked with
-    /// the original glob directly. Other patterns may match deeper descendants,
-    /// so keep their directories rather than risk pruning matching files.
-    fn accepts_root_directory(&self, path: &str) -> bool {
-        let Some(glob) = &self.glob else {
-            return true;
-        };
-        let Some((component, suffix)) = glob.glob().glob().split_once('/') else {
-            return true;
-        };
-        if component.contains("**") || suffix != "**" {
-            return true;
-        }
-        let relative = path
-            .strip_prefix(folder_prefix(&self.folder))
-            .expect("validated descendant");
-        glob.is_match(relative)
-    }
-
     async fn list_directory(
         self: Arc<Self>,
         directory: String,
@@ -117,7 +90,15 @@ impl Traversal {
                     continue;
                 }
                 validate_entry(&self.folder, &entry)?;
-                if directory == self.folder && !self.accepts_root_directory(entry.path()) {
+                let relative = entry
+                    .path()
+                    .strip_prefix(folder_prefix(&self.folder))
+                    .expect("validated descendant");
+                if self
+                    .glob
+                    .as_ref()
+                    .is_some_and(|glob| !glob.may_match_descendant(relative))
+                {
                     continue;
                 }
                 if directories.send(entry.path().to_owned()).is_err() {
