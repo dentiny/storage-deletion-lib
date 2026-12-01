@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use globset::GlobBuilder;
 use regex_automata::{
     Anchored, Input,
@@ -9,6 +11,13 @@ use crate::Result;
 
 /// One anchored automaton for file matching and conservative directory pruning.
 pub(super) struct SelectionGlob(dense::DFA<Vec<u32>>);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DirectoryMatch {
+    None,
+    Possible,
+    All,
+}
 
 impl SelectionGlob {
     pub(super) fn new(pattern: &str) -> Result<Self> {
@@ -37,11 +46,38 @@ impl SelectionGlob {
             .is_match_state(self.0.next_eoi_state(self.state(path)))
     }
 
-    /// `directory` is folder-relative and ends in `/`. Do not signal end of
-    /// input: a descendant's path can still follow. Only a dead state proves
-    /// no extension can match; keeping any other state cannot lose matches.
-    pub(super) fn may_match_descendant(&self, directory: &str) -> bool {
-        !self.0.is_dead_state(self.state(directory))
+    /// Classify a folder-relative directory prefix, including its trailing `/`
+    /// (or the empty prefix for the scan root). Do not consume end of input.
+    pub(super) fn match_directory(&self, directory: &str) -> DirectoryMatch {
+        let state = self.state(directory);
+        if self.0.is_dead_state(state) {
+            DirectoryMatch::None
+        } else if self.matches_all_extensions(state) {
+            DirectoryMatch::All
+        } else {
+            DirectoryMatch::Possible
+        }
+    }
+
+    /// Every state reachable through bytes must accept end of input. This
+    /// proves that every suffix matches, including arbitrary deeper paths.
+    /// Requiring even empty/invalid-path suffixes is conservative: uncertainty
+    /// keeps normal matching instead of selecting extra files.
+    fn matches_all_extensions(&self, state: StateID) -> bool {
+        let mut seen = HashSet::from([state]);
+        let mut pending = vec![state];
+        while let Some(state) = pending.pop() {
+            if !self.0.is_match_state(self.0.next_eoi_state(state)) {
+                return false;
+            }
+            for byte in u8::MIN..=u8::MAX {
+                let next = self.0.next_state(state, byte);
+                if seen.insert(next) {
+                    pending.push(next);
+                }
+            }
+        }
+        true
     }
 }
 
@@ -65,7 +101,7 @@ mod tests {
         ] {
             let glob = SelectionGlob::new(pattern)?;
             assert_eq!(
-                glob.may_match_descendant(directory),
+                glob.match_directory(directory) != DirectoryMatch::None,
                 possible,
                 "{pattern}: {directory}"
             );
@@ -91,7 +127,7 @@ mod tests {
             }
             for (index, _) in file.match_indices('/') {
                 assert!(
-                    glob.may_match_descendant(&file[..=index]),
+                    glob.match_directory(&file[..=index]) != DirectoryMatch::None,
                     "{pattern}: {file}"
                 );
             }
@@ -164,15 +200,37 @@ mod tests {
             for path in &paths {
                 let matches = reference.is_match(path);
                 assert_eq!(glob.is_match(path), matches, "{pattern:?}: {path:?}");
-                if matches {
-                    for (index, _) in path.match_indices('/') {
-                        assert!(
-                            glob.may_match_descendant(&path[..=index]),
-                            "{pattern:?}: {path:?}"
-                        );
+                for (index, _) in path.match_indices('/') {
+                    match glob.match_directory(&path[..=index]) {
+                        DirectoryMatch::None => assert!(!matches, "{pattern:?}: {path:?}"),
+                        DirectoryMatch::All => assert!(matches, "{pattern:?}: {path:?}"),
+                        DirectoryMatch::Possible => {}
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn universal_subtrees_require_every_suffix_to_match() -> Result<()> {
+        use DirectoryMatch::{All, None, Possible};
+        for (pattern, directory, expected) in [
+            ("*w3*/**", "3w3w/", All),
+            ("*w3*", "3w3w/", None),
+            ("*w3*/**/*.txt", "3w3w/", Possible),
+            ("{a/**,b/*.txt}", "a/deep/", All),
+            ("{a/**,b/*.txt}", "b/", Possible),
+            ("{a/**,b/*.txt}", "b/deep/", None),
+            ("logs/*", "logs/", Possible),
+            ("**", "", All),
+            ("模型/**", "模型/", All),
+        ] {
+            assert_eq!(
+                SelectionGlob::new(pattern)?.match_directory(directory),
+                expected,
+                "{pattern:?}: {directory:?}"
+            );
         }
         Ok(())
     }

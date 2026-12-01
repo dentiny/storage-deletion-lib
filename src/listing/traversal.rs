@@ -5,7 +5,10 @@ use opendal::Operator;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use super::{FileQueue, ListOptions, glob::SelectionGlob};
+use super::{
+    FileQueue, ListOptions,
+    glob::{DirectoryMatch, SelectionGlob},
+};
 use crate::path_utils::folder_prefix;
 use crate::validation::validate_entry;
 use crate::{Error, ListProgress, Result, SelectedFile};
@@ -18,6 +21,11 @@ pub(super) struct Traversal {
     /// Matches files and checks whether directory prefixes can still match.
     glob: Option<SelectionGlob>,
     progress: ListProgress,
+}
+
+struct Directory {
+    path: String,
+    matching: DirectoryMatch,
 }
 
 impl Traversal {
@@ -57,11 +65,20 @@ impl Traversal {
         // all active workers could wait for children that cannot be scheduled.
         let (directories, mut pending) = mpsc::unbounded_channel();
         let mut tasks = JoinSet::new();
-        tasks.spawn(self.clone().list_directory(
-            self.folder.clone(),
-            files.clone(),
-            directories.clone(),
-        ));
+        let root = Directory {
+            path: self.folder.clone(),
+            matching: self
+                .glob
+                .as_ref()
+                .map_or(DirectoryMatch::All, |glob| glob.match_directory("")),
+        };
+        if root.matching == DirectoryMatch::None {
+            return Ok(());
+        }
+        tasks.spawn(
+            self.clone()
+                .list_directory(root, files.clone(), directories.clone()),
+        );
         while !tasks.is_empty() || !pending.is_empty() {
             tokio::select! {
                 Some(directory) = pending.recv(), if tasks.len() < self.options.list_concurrency => {
@@ -77,18 +94,18 @@ impl Traversal {
 
     async fn list_directory(
         self: Arc<Self>,
-        directory: String,
+        directory: Directory,
         files: mpsc::Sender<Result<SelectedFile>>,
-        directories: mpsc::UnboundedSender<String>,
+        directories: mpsc::UnboundedSender<Directory>,
     ) -> Result<()> {
         let mut lister = self
             .operator
-            .lister_with(&directory)
+            .lister_with(&directory.path)
             .recursive(false)
             .limit(self.options.backend_page_size)
             .await?;
         while let Some(entry) = lister.try_next().await? {
-            if entry.path() == directory {
+            if entry.path() == directory.path {
                 continue;
             }
             if entry.metadata().mode().is_dir() {
@@ -97,18 +114,27 @@ impl Traversal {
                     continue;
                 }
                 validate_entry(&self.folder, &entry)?;
-                let relative = entry
-                    .path()
-                    .strip_prefix(folder_prefix(&self.folder))
-                    .expect("validated descendant");
-                if self
-                    .glob
-                    .as_ref()
-                    .is_some_and(|glob| !glob.may_match_descendant(relative))
-                {
+                let matching = if directory.matching == DirectoryMatch::All {
+                    DirectoryMatch::All
+                } else {
+                    let relative = entry
+                        .path()
+                        .strip_prefix(folder_prefix(&self.folder))
+                        .expect("validated descendant");
+                    self.glob
+                        .as_ref()
+                        .map_or(DirectoryMatch::All, |glob| glob.match_directory(relative))
+                };
+                if matching == DirectoryMatch::None {
                     continue;
                 }
-                if directories.send(entry.path().to_owned()).is_err() {
+                if directories
+                    .send(Directory {
+                        path: entry.path().to_owned(),
+                        matching,
+                    })
+                    .is_err()
+                {
                     tracing::warn!(
                         directory = entry.path(),
                         "directory queue closed; stopping listing task"
@@ -118,14 +144,14 @@ impl Traversal {
             } else if entry.metadata().mode().is_file() {
                 validate_entry(&self.folder, &entry)?;
                 self.progress.record();
-                let relative = entry
-                    .path()
-                    .strip_prefix(folder_prefix(&self.folder))
-                    .expect("validated descendant");
-                if self
-                    .glob
-                    .as_ref()
-                    .is_none_or(|glob| glob.is_match(relative))
+                if directory.matching == DirectoryMatch::All
+                    || self.glob.as_ref().is_none_or(|glob| {
+                        let relative = entry
+                            .path()
+                            .strip_prefix(folder_prefix(&self.folder))
+                            .expect("validated descendant");
+                        glob.is_match(relative)
+                    })
                 {
                     let file = SelectedFile {
                         path: entry.path().to_owned(),
