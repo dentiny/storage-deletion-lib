@@ -111,8 +111,25 @@ errors, keeping stdout available for dry-run paths:
 log: confirmed_files=4 total_bytes=16
 ```
 
-Listing warnings use `tracing`; library callers configure their own subscriber.
-The CLI enables warning and error logs on stderr.
+Listing and deletion progress use `tracing`; library callers configure their own
+subscriber. The CLI logs at INFO level to stderr. `--progress-interval` controls
+how many files trigger a progress message (default 500, must be positive):
+
+```sh
+storage-deletion fs --root /data --folder logs --progress-interval 1000
+```
+
+Listing counts examined files, including those rejected by the glob; pruned
+directories are never examined. Deletion counts confirmed successful deletes.
+The same interval applies in dry run, logging `logged_files` as paths are written.
+Both listing and deletion options expose `progress_interval` to library callers;
+use `LogHandler::with_progress_interval` to configure dry-run logging.
+`FileLister::progress()` returns a shared handle to read the current listing count.
+
+On completion, processing errors, or Ctrl+C, the CLI prints `listed_files` and `deleted_files`
+to stderr. Dry runs always report zero deleted files. Ctrl+C cancels processing,
+prints the current confirmed counts and exits with status 130; in-flight storage
+operations can have effects that were not yet acknowledged.
 
 The library has no Cargo feature switches. FS and S3 backends
 are enabled in OpenDAL. Before using HTTP storage, call
