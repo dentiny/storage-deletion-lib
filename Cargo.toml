@@ -1,3 +1,18 @@
+[workspace]
+members = ["cli"]
+default-members = [".", "cli"]
+resolver = "3"
+
+[workspace.dependencies]
+anyhow = "1.0"
+opendal = { version = "0.59.5", default-features = false, features = [
+    "executors-tokio",
+    "http-transport-reqwest",
+    "services-fs",
+    "services-s3",
+] }
+tokio = { version = "1.54", features = ["fs", "io-util", "io-std", "rt", "sync"] }
+
 [package]
 name = "storage-deletion-lib"
 version = "0.1.0"
@@ -8,25 +23,20 @@ license = "MIT"
 repository = "https://github.com/dentiny/storage-deletion-lib"
 
 [dependencies]
-anyhow = "1.0"
+anyhow.workspace = true
 async-trait = "0.1"
 # Async stream helpers for OpenDAL listing.
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 # Match storage-relative paths without performing filesystem traversal.
 globset = "0.4"
-opendal = { version = "0.59.5", default-features = false, features = [
-    "executors-tokio",
-    "http-transport-reqwest",
-    "services-fs",
-    "services-s3",
-] }
-# Serialize dry-run entries to JSONL without synchronous file I/O.
+opendal.workspace = true
+# Serialize selected entries for library callers.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-tokio = { version = "1.54", features = ["fs", "io-util", "rt", "sync"] }
+tokio.workspace = true
 
 [dev-dependencies]
 hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio"] }
 s3s = "0.11"
-tokio = { version = "1.54", features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }

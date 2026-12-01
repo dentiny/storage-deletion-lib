@@ -1,0 +1,20 @@
+[package]
+name = "storage-deletion-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Select and delete local or S3 files, with dry run enabled by default"
+license = "MIT"
+repository = "https://github.com/dentiny/storage-deletion-lib"
+readme = "../README.md"
+
+[[bin]]
+name = "storage-deletion"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4.5", features = ["derive"] }
+opendal.workspace = true
+storage-deletion-lib = { version = "0.1", path = ".." }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
