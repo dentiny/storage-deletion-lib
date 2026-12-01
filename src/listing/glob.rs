@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use globset::GlobBuilder;
 use regex_automata::{
     Anchored, Input,
@@ -30,7 +28,11 @@ impl SelectionGlob {
             .build()?;
         let dfa = dense::Builder::new()
             .syntax(syntax::Config::new().utf8(false).dot_matches_new_line(true))
-            .configure(dense::Config::new().dfa_size_limit(Some(10 * (1 << 20))))
+            .configure(
+                dense::Config::new()
+                    .minimize(true)
+                    .dfa_size_limit(Some(10 * (1 << 20))),
+            )
             .build(glob.regex())?;
         Ok(Self(dfa))
     }
@@ -62,28 +64,11 @@ impl SelectionGlob {
         }
     }
 
-    /// Every state reachable through bytes must accept end of input. This
-    /// proves that every suffix matches, including arbitrary deeper paths.
-    /// Requiring even empty/invalid-path suffixes is conservative: uncertainty
-    /// keeps normal matching instead of selecting extra files.
+    /// An accepting state that loops to itself for every byte matches every
+    /// suffix. Minimization merges equivalent states, avoiding a graph walk.
     fn matches_all_extensions(&self, state: StateID) -> bool {
-        if !self.0.is_match_state(self.0.next_eoi_state(state)) {
-            return false;
-        }
-        let mut seen = HashSet::from([state]);
-        let mut pending = vec![state];
-        while let Some(state) = pending.pop() {
-            for byte in u8::MIN..=u8::MAX {
-                let next = self.0.next_state(state, byte);
-                if seen.insert(next) {
-                    if !self.0.is_match_state(self.0.next_eoi_state(next)) {
-                        return false;
-                    }
-                    pending.push(next);
-                }
-            }
-        }
-        true
+        self.0.is_match_state(self.0.next_eoi_state(state))
+            && (u8::MIN..=u8::MAX).all(|byte| self.0.next_state(state, byte) == state)
     }
 }
 
@@ -93,22 +78,30 @@ mod tests {
 
     #[test]
     fn directory_prefixes_and_complete_files() -> Result<()> {
-        for (pattern, directory, possible, file) in [
-            ("a{1,2}*/**", "a10/run/", true, "a10/run/file"),
-            ("a{1,2}*/**", "a3/", false, "a1/file"),
-            ("logs/*/*.txt", "logs/a/", true, "logs/a/file.txt"),
-            ("logs/*/*.txt", "logs/a/b/", false, "logs/a/file.txt"),
-            ("**/*.txt", "any/deep/", true, "file.txt"),
-            ("logs/*.txt", "logs/sub/", false, "logs/file.txt"),
-            ("{x/**,y/[ab]/*.txt}", "y/c/", false, "y/a/x.txt"),
-            (r"\[raw\]/*.txt", "[raw]/", true, "[raw]/x.txt"),
-            ("模型/**/*.txt", "模型/子/", true, "模型/子/文.txt"),
-            ("**", "line\nbreak/", true, "line\nbreak/a"),
+        use DirectoryMatch::{All, None, Possible};
+        for (pattern, directory, expected, file) in [
+            ("*w3*/**", "3w3w/", All, "3w3w/a"),
+            ("*w3*", "3w3w/", None, "3w3w"),
+            ("*w3*/**/*.txt", "3w3w/", Possible, "3w3w/a.txt"),
+            ("a{1,2}*/**", "a10/run/", All, "a10/run/file"),
+            ("a{1,2}*/**", "a3/", None, "a1/file"),
+            ("logs/*/*.txt", "logs/a/", Possible, "logs/a/file.txt"),
+            ("logs/*/*.txt", "logs/a/b/", None, "logs/a/file.txt"),
+            ("**/*.txt", "any/deep/", Possible, "file.txt"),
+            ("logs/*.txt", "logs/sub/", None, "logs/file.txt"),
+            ("logs/*", "logs/", Possible, "logs/file"),
+            ("{x/**,y/[ab]/*.txt}", "y/c/", None, "y/a/x.txt"),
+            ("{x/**,y/[ab]/*.txt}", "x/deep/", All, "x/deep/file"),
+            (r"\[raw\]/*.txt", "[raw]/", Possible, "[raw]/x.txt"),
+            ("模型/**/*.txt", "模型/子/", Possible, "模型/子/文.txt"),
+            ("模型/**", "模型/", All, "模型/文.txt"),
+            ("**", "", All, "file"),
+            ("**", "line\nbreak/", All, "line\nbreak/a"),
         ] {
             let glob = SelectionGlob::new(pattern)?;
             assert_eq!(
-                glob.match_directory(directory) != DirectoryMatch::None,
-                possible,
+                glob.match_directory(directory),
+                expected,
                 "{pattern}: {directory}"
             );
             assert!(glob.is_match(file), "{pattern}: {file}");
@@ -214,29 +207,6 @@ mod tests {
                     }
                 }
             }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn universal_subtrees_require_every_suffix_to_match() -> Result<()> {
-        use DirectoryMatch::{All, None, Possible};
-        for (pattern, directory, expected) in [
-            ("*w3*/**", "3w3w/", All),
-            ("*w3*", "3w3w/", None),
-            ("*w3*/**/*.txt", "3w3w/", Possible),
-            ("{a/**,b/*.txt}", "a/deep/", All),
-            ("{a/**,b/*.txt}", "b/", Possible),
-            ("{a/**,b/*.txt}", "b/deep/", None),
-            ("logs/*", "logs/", Possible),
-            ("**", "", All),
-            ("模型/**", "模型/", All),
-        ] {
-            assert_eq!(
-                SelectionGlob::new(pattern)?.match_directory(directory),
-                expected,
-                "{pattern:?}: {directory:?}"
-            );
         }
         Ok(())
     }

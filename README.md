@@ -64,9 +64,10 @@ handler. Both are tunable and must be positive. Directory discovery uses a
 separate pending-path queue so file backpressure cannot deadlock task dispatch.
 One compiled glob automaton filters files and checks directory prefixes at every
 depth. A directory is skipped only when its folder-relative path, including the
-trailing `/`, reaches a dead state: no descendant can then match. If every
-reachable state accepts end of input, every possible suffix matches; that
-directory and its descendants inherit `All` and bypass further glob checks.
+trailing `/`, reaches a dead state: no descendant can then match. The DFA is
+minimized once; a state that accepts end of input and loops to itself for every
+byte proves that every possible suffix matches. That directory and its
+descendants inherit `All` and bypass further glob checks.
 For example, `*w3*/**` selects every descendant of `3w3w/`, whereas
 `*w3*/**/*.txt` still requires file matching. Directory listing, path validation,
 and progress counting continue in either case. Other states are kept
