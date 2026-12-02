@@ -63,6 +63,17 @@ fn valid_components(path: &str) -> bool {
     !path.contains(['\\', '\0']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+/// Check a handler-queue path before joining it to a local root, and return it
+/// without a leading `/`. Rejects the root itself and anything that could
+/// escape it, using the same component rules as listing.
+pub(crate) fn validate_queued_path(path: &str) -> Result<&str> {
+    let relative = path.trim_start_matches('/');
+    if !valid_components(relative.strip_suffix('/').unwrap_or(relative)) {
+        return Err(Error::unexpected_entry("operator root", path));
+    }
+    Ok(relative)
+}
+
 pub(crate) fn validate_folder(folder: &str) -> Result<()> {
     let path = folder.trim_matches('/');
     let reason = "expected a slash-separated path without empty, dot, or parent components, backslashes, NUL, or surrounding whitespace";
@@ -94,4 +105,23 @@ pub(crate) fn validate_entry(directory: &str, entry: &Entry) -> Result<()> {
         return Err(Error::unexpected_entry(directory, path));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_queued_path;
+
+    #[test]
+    fn queued_paths_stay_below_root() {
+        for (path, relative) in [
+            ("a.txt", "a.txt"),
+            ("/logs/a.txt", "logs/a.txt"),
+            ("logs/sub/", "logs/sub/"),
+        ] {
+            assert_eq!(validate_queued_path(path).unwrap(), relative);
+        }
+        for path in ["", "/", "../x", "a/../b", "./a", "a//b", "a\\b", "a/\0"] {
+            assert!(validate_queued_path(path).is_err(), "{path:?}");
+        }
+    }
 }

@@ -1,11 +1,12 @@
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use opendal::Operator;
 use tokio::fs;
 
 use super::phased::{self, Phases, Remove};
 use super::stats::Stats;
+use crate::validation::validate_queued_path;
 use crate::{
     DEFAULT_PROGRESS_INTERVAL, EntryKind, Error, FileQueue, Handler, HandlerSummary, Result,
     SelectedFile,
@@ -49,14 +50,7 @@ impl FsDeletionHandler {
     }
 
     async fn remove_one(&self, file: &SelectedFile) -> Result<()> {
-        let relative = Path::new(file.path.trim_start_matches('/'));
-        if !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err(Error::unexpected_entry("operator root", &file.path));
-        }
-        let path = self.root.join(relative);
+        let path = self.root.join(validate_queued_path(&file.path)?);
         let result = match file.kind {
             EntryKind::Directory => fs::remove_dir(&path).await,
             EntryKind::File | EntryKind::Other => unlink(&path).await,
