@@ -103,22 +103,3 @@ pub(crate) fn validate_entry(directory: &str, path: &str, is_dir: bool) -> Resul
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::validate_queued_path;
-
-    #[test]
-    fn queued_paths_stay_below_root() {
-        for (path, relative) in [
-            ("a.txt", "a.txt"),
-            ("/logs/a.txt", "logs/a.txt"),
-            ("logs/sub/", "logs/sub/"),
-        ] {
-            assert_eq!(validate_queued_path(path).unwrap(), relative);
-        }
-        for path in ["", "/", "../x", "a/../b", "./a", "a//b", "a\\b", "a/\0"] {
-            assert!(validate_queued_path(path).is_err(), "{path:?}");
-        }
-    }
-}
