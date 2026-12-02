@@ -24,6 +24,10 @@ pub struct ListOptions {
     pub queue_size: usize,
     /// Files examined between progress logs; must be positive.
     pub progress_interval: u64,
+    /// Also emit directories below the folder whose whole subtree is selected,
+    /// so deletion handlers can remove them after their contents. The selected
+    /// folder itself is never emitted. Defaults to false.
+    pub include_directories: bool,
 }
 
 impl Default for ListOptions {
@@ -34,16 +38,32 @@ impl Default for ListOptions {
             list_concurrency: 128,
             queue_size: 1024,
             progress_interval: DEFAULT_PROGRESS_INTERVAL,
+            include_directories: false,
         }
     }
 }
 
-/// A selected file and its size at listing time.
+/// A selected entry and its size at listing time.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct SelectedFile {
     /// Folder-relative in `next_file`; operator-relative in a handler queue.
+    /// Directory paths end with `/`.
     pub path: String,
+    /// Bytes for regular files; zero for other kinds.
     pub size: u64,
+    pub kind: EntryKind,
+}
+
+/// What a selected path refers to. Symbolic links are never followed.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
+pub enum EntryKind {
+    /// A regular file or object. A hard link is just another file name.
+    File,
+    /// A directory or S3 prefix; only emitted with `include_directories`.
+    Directory,
+    /// A symbolic link, junction, or special file on a local filesystem.
+    /// Deleting it removes the entry itself, never its target.
+    Other,
 }
 
 /// Concurrent directory listing feeding a bounded file queue.

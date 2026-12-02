@@ -18,5 +18,5 @@ pub use handler::{
     FsDeleteOptions, FsDeletionHandler, Handler, HandlerSummary, LogHandler, MixedHandler,
     S3DeleteOptions, S3DeletionHandler,
 };
-pub use listing::{FileLister, FileQueue, ListOptions, SelectedFile};
+pub use listing::{EntryKind, FileLister, FileQueue, ListOptions, SelectedFile};
 pub use progress::{DEFAULT_PROGRESS_INTERVAL, ListProgress};

@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use crate::{DEFAULT_PROGRESS_INTERVAL, Error, FileQueue, Result};
 
 mod fs;
+mod phased;
 mod s3;
 mod stats;
 
@@ -77,7 +78,7 @@ impl Handler for LogHandler {
                 .await?;
             writer.flush().await?;
             self.stats
-                .record_logged(std::slice::from_ref(&file), self.progress_interval)
+                .record(std::slice::from_ref(&file), self.progress_interval)
                 .await;
         }
         Ok(())

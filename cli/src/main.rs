@@ -110,6 +110,8 @@ async fn main() -> Result<ExitCode> {
             list_concurrency: args.list_concurrency,
             queue_size: args.queue_size,
             progress_interval: args.progress_interval,
+            // Remove fully selected directories (S3: `prefix/` markers) too.
+            include_directories: true,
         },
     )
     .await?;
@@ -165,8 +167,8 @@ async fn main() -> Result<ExitCode> {
         stderr
             .write_all(
                 format!(
-                    "{}: confirmed_files={} total_bytes={}\n",
-                    summary.handler, summary.files, summary.total_bytes
+                    "{}: confirmed_files={} confirmed_directories={} total_bytes={}\n",
+                    summary.handler, summary.files, summary.directories, summary.total_bytes
                 )
                 .as_bytes(),
             )

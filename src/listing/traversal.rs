@@ -11,7 +11,7 @@ use super::{
 };
 use crate::path_utils::folder_prefix;
 use crate::validation::validate_entry;
-use crate::{Error, ListProgress, Result, SelectedFile};
+use crate::{EntryKind, Error, ListProgress, Result, SelectedFile};
 
 /// Owns traversal configuration, task dispatch, and file selection.
 pub(super) struct Traversal {
@@ -108,7 +108,8 @@ impl Traversal {
             if entry.path() == directory.path {
                 continue;
             }
-            if entry.metadata().mode().is_dir() {
+            let mode = entry.metadata().mode();
+            if mode.is_dir() {
                 // Directory symlinks can be reported without this suffix.
                 if !entry.path().ends_with('/') {
                     continue;
@@ -128,6 +129,14 @@ impl Traversal {
                 if matching == DirectoryMatch::None {
                     continue;
                 }
+                // Handlers hold directories until the queue closes, so emitting
+                // one before its children are listed is safe.
+                if matching == DirectoryMatch::All
+                    && self.options.include_directories
+                    && !send(&files, entry.path(), 0, EntryKind::Directory).await
+                {
+                    return Ok(());
+                }
                 if directories
                     .send(Directory {
                         path: entry.path().to_owned(),
@@ -141,28 +150,45 @@ impl Traversal {
                     );
                     return Ok(());
                 }
-            } else if entry.metadata().mode().is_file() {
+            } else {
+                // OpenDAL's fs lister does not follow symlinks: links (to files,
+                // directories, or nothing) and special files arrive as unknown.
+                let (kind, size) = if mode.is_file() {
+                    (EntryKind::File, entry.metadata().content_length())
+                } else {
+                    (EntryKind::Other, 0)
+                };
                 validate_entry(&self.folder, &entry)?;
                 self.progress.record();
-                if directory.matching == DirectoryMatch::All
+                if (directory.matching == DirectoryMatch::All
                     || self.glob.as_ref().is_none_or(|glob| {
                         let relative = entry
                             .path()
                             .strip_prefix(folder_prefix(&self.folder))
                             .expect("validated descendant");
                         glob.is_match(relative)
-                    })
+                    }))
+                    && !send(&files, entry.path(), size, kind).await
                 {
-                    let file = SelectedFile {
-                        path: entry.path().to_owned(),
-                        size: entry.metadata().content_length(),
-                    };
-                    if files.send(Ok(file)).await.is_err() {
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Queue a selected entry; false means the consumer is gone.
+async fn send(
+    files: &mpsc::Sender<Result<SelectedFile>>,
+    path: &str,
+    size: u64,
+    kind: EntryKind,
+) -> bool {
+    let file = SelectedFile {
+        path: path.to_owned(),
+        size,
+        kind,
+    };
+    files.send(Ok(file)).await.is_ok()
 }

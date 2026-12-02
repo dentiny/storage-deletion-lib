@@ -1,13 +1,15 @@
 use tokio::sync::Mutex;
 
-use crate::SelectedFile;
+use crate::{EntryKind, SelectedFile};
 
 /// Confirmed completed operations and their sizes from listing metadata.
 /// Byte totals describe the listed files, not storage space reclaimed.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct HandlerSummary {
     pub handler: &'static str,
+    /// Non-directory entries: files, hard-link names, and symlinks.
     pub files: u64,
+    pub directories: u64,
     pub total_bytes: u64,
 }
 
@@ -21,37 +23,27 @@ impl Stats {
         }))
     }
 
-    pub(super) async fn record_logged(&self, files: &[SelectedFile], interval: u64) {
-        let mut summary = self.0.lock().await;
-        for file in files {
-            summary.files += 1;
-            summary.total_bytes += file.size;
-            if summary.files.is_multiple_of(interval) {
-                tracing::info!(
-                    logged_files = summary.files,
-                    total_bytes = summary.total_bytes,
-                    "dry-run progress"
-                );
-            }
-        }
-    }
-
     pub(super) async fn summary(&self) -> HandlerSummary {
         self.0.lock().await.clone()
     }
 
-    pub(super) async fn record_deleted(&self, files: &[SelectedFile], interval: u64) {
+    /// Count completed entries, logging each time `files` crosses `interval`.
+    pub(super) async fn record(&self, entries: &[SelectedFile], interval: u64) {
         let mut summary = self.0.lock().await;
         // A completed S3 batch may cross several logging boundaries.
-        for file in files {
+        for entry in entries {
+            if entry.kind == EntryKind::Directory {
+                summary.directories += 1;
+                continue;
+            }
             summary.files += 1;
-            summary.total_bytes += file.size;
+            summary.total_bytes += entry.size;
             if summary.files.is_multiple_of(interval) {
                 tracing::info!(
                     handler = summary.handler,
-                    deleted_files = summary.files,
+                    files = summary.files,
                     total_bytes = summary.total_bytes,
-                    "deletion progress"
+                    "handler progress"
                 );
             }
         }

@@ -14,8 +14,8 @@ use s3s::dto::{
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
 use storage_deletion_lib::{
-    Error, FileLister, FileQueue, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions,
-    LogHandler, MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
+    EntryKind, Error, FileLister, FileQueue, FsDeleteOptions, FsDeletionHandler, Handler,
+    ListOptions, LogHandler, MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
 };
 use tokio::{
     fs,
@@ -55,6 +55,7 @@ async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<File
             list_concurrency: 2,
             queue_size: 1,
             progress_interval: 2,
+            ..Default::default()
         },
     )
     .await
@@ -81,6 +82,7 @@ async fn assert_glob_listing(
             list_concurrency: 1,
             queue_size: 1,
             progress_interval: 2,
+            ..Default::default()
         },
     )
     .await?;
@@ -171,12 +173,13 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
         .send(Ok(SelectedFile {
             path: "target".to_owned(),
             size: 0,
+            kind: EntryKind::File,
         }))
         .await?;
     drop(sender);
     assert!(matches!(
         failed.handle(FileQueue::from_receiver(receiver)).await,
-        Err(Error::Storage(_))
+        Err(Error::Io(_))
     ));
     assert_eq!(failed.summary().await[0].files, 0);
 
