@@ -1,5 +1,5 @@
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use opendal::Operator;
 use tokio::fs;
@@ -54,7 +54,8 @@ impl FsDeletionHandler {
         let result = if file.is_dir() {
             fs::remove_dir(&path).await
         } else {
-            unlink(&path).await
+            // Removes a symlink itself, never its target.
+            fs::remove_file(&path).await
         };
         match result {
             // Already gone counts as deleted.
@@ -71,22 +72,6 @@ impl FsDeletionHandler {
             .await;
         Ok(())
     }
-}
-
-/// Remove a non-directory entry itself; never touches a symlink's target.
-async fn unlink(path: &Path) -> std::io::Result<()> {
-    // Windows directory symlinks must be removed as directories.
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileTypeExt;
-        if fs::symlink_metadata(path)
-            .await
-            .is_ok_and(|metadata| metadata.file_type().is_symlink_dir())
-        {
-            return fs::remove_dir(path).await;
-        }
-    }
-    fs::remove_file(path).await
 }
 
 #[async_trait::async_trait]
