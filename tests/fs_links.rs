@@ -6,9 +6,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opendal::{Operator, services};
-use storage_deletion_lib::{
-    EntryKind, FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions,
-};
+use storage_deletion_lib::{FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions};
 use tokio::fs;
 
 fn options(glob: Option<&str>) -> ListOptions {
@@ -76,22 +74,22 @@ async fn deletes_links_without_following_them() -> anyhow::Result<()> {
     let mut lister = FileLister::new(operator.clone(), "target", options(None)).await?;
     let mut listed = BTreeSet::new();
     while let Some(entry) = lister.next_file().await? {
-        assert!(listed.insert((entry.path, entry.kind)));
+        assert!(listed.insert((entry.path, entry.size)));
     }
     let expected: BTreeSet<_> = [
-        ("a.txt", EntryKind::File),
-        ("hard", EntryKind::File),
-        ("file-link", EntryKind::Other),
-        ("dir-link", EntryKind::Other),
-        ("dangling", EntryKind::Other),
-        ("sub/", EntryKind::Directory),
-        ("sub/b.txt", EntryKind::File),
-        ("sub/loop", EntryKind::Other),
-        ("sub/deep/", EntryKind::Directory),
-        ("sub/deep/c.txt", EntryKind::File),
+        ("a.txt", 4),
+        ("hard", 4),
+        ("file-link", 0),
+        ("dir-link", 0),
+        ("dangling", 0),
+        ("sub/", 0),
+        ("sub/b.txt", 4),
+        ("sub/loop", 0),
+        ("sub/deep/", 0),
+        ("sub/deep/c.txt", 4),
     ]
     .into_iter()
-    .map(|(path, kind)| (path.to_owned(), kind))
+    .map(|(path, size)| (path.to_owned(), size))
     .collect();
     assert_eq!(listed, expected);
 

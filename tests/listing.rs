@@ -14,8 +14,8 @@ use s3s::dto::{
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Request, S3Response, S3Result};
 use storage_deletion_lib::{
-    EntryKind, Error, FileLister, FileQueue, FsDeleteOptions, FsDeletionHandler, Handler,
-    ListOptions, LogHandler, MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
+    Error, FileLister, FileQueue, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions,
+    LogHandler, MixedHandler, S3DeleteOptions, S3DeletionHandler, SelectedFile,
 };
 use tokio::{
     fs,
@@ -177,7 +177,6 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
         .send(Ok(SelectedFile {
             path: "target".to_owned(),
             size: 0,
-            kind: EntryKind::File,
         }))
         .await?;
     drop(sender);

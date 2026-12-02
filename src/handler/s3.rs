@@ -1,8 +1,8 @@
+use futures::TryStreamExt;
 use opendal::Operator;
 
-use super::phased::{self, Phases, Remove};
 use super::stats::Stats;
-use crate::{DEFAULT_PROGRESS_INTERVAL, FileQueue, Handler, HandlerSummary, Result, SelectedFile};
+use crate::{DEFAULT_PROGRESS_INTERVAL, FileQueue, Handler, HandlerSummary, Result};
 
 #[derive(Clone, Debug)]
 pub struct S3DeleteOptions {
@@ -45,23 +45,21 @@ impl S3DeletionHandler {
 }
 
 #[async_trait::async_trait]
-impl Remove for S3DeletionHandler {
-    /// Directory entries delete `prefix/` marker objects, if any exist.
-    async fn remove(&self, batch: &[SelectedFile]) -> Result<()> {
-        let paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
-        Ok(self.operator.delete_iter(paths).await?)
-    }
-}
-
-#[async_trait::async_trait]
 impl Handler for S3DeletionHandler {
     async fn handle(&self, files: FileQueue) -> Result<()> {
-        let phases = Phases {
-            batch_size: self.options.batch_size,
-            concurrency: self.options.concurrency,
-            progress_interval: self.options.progress_interval,
-        };
-        phased::delete(files, self, &phases, &self.stats).await
+        files
+            .into_stream()
+            .try_chunks(self.options.batch_size)
+            .map_err(|error| error.1)
+            .try_for_each_concurrent(self.options.concurrency, |batch| async move {
+                let paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
+                self.operator.delete_iter(paths).await?;
+                self.stats
+                    .record(&batch, self.options.progress_interval)
+                    .await;
+                Ok(())
+            })
+            .await
     }
 
     /// Only fully successful batches count; failed batches may have partial effects.

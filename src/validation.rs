@@ -1,7 +1,5 @@
 //! Validation for options, folder paths, and backend entries.
 
-use opendal::Entry;
-
 use crate::listing::ListOptions;
 use crate::path_utils::folder_prefix;
 use crate::{Error, FsDeleteOptions, Result, S3DeleteOptions};
@@ -89,14 +87,13 @@ pub(crate) fn validate_folder(folder: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_entry(directory: &str, entry: &Entry) -> Result<()> {
-    let path = entry.path();
-    if path == directory && entry.metadata().mode().is_dir() {
+pub(crate) fn validate_entry(directory: &str, path: &str, is_dir: bool) -> Result<()> {
+    if path == directory && is_dir {
         return Ok(());
     }
     let prefix = folder_prefix(directory);
     let child = path.strip_prefix(prefix).unwrap_or("");
-    let name = if entry.metadata().mode().is_dir() {
+    let name = if is_dir {
         child.strip_suffix('/').unwrap_or("")
     } else {
         child

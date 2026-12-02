@@ -12,7 +12,6 @@ use tokio::sync::mpsc;
 use crate::{DEFAULT_PROGRESS_INTERVAL, Error, FileQueue, Result};
 
 mod fs;
-mod phased;
 mod s3;
 mod stats;
 

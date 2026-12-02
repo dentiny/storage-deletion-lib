@@ -1,7 +1,12 @@
 use std::sync::Arc;
 
-use futures::TryStreamExt;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+
+use futures::stream::{self, BoxStream};
+use futures::{StreamExt, TryStreamExt};
 use opendal::Operator;
+use tokio::fs;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -11,7 +16,7 @@ use super::{
 };
 use crate::path_utils::folder_prefix;
 use crate::validation::validate_entry;
-use crate::{EntryKind, Error, ListProgress, Result, SelectedFile};
+use crate::{Error, ListProgress, Result, SelectedFile};
 
 /// Owns traversal configuration, task dispatch, and file selection.
 pub(super) struct Traversal {
@@ -98,30 +103,20 @@ impl Traversal {
         files: mpsc::Sender<Result<SelectedFile>>,
         directories: mpsc::UnboundedSender<Directory>,
     ) -> Result<()> {
-        let mut lister = self
-            .operator
-            .lister_with(&directory.path)
-            .recursive(false)
-            .limit(self.options.backend_page_size)
-            .await?;
-        while let Some(entry) = lister.try_next().await? {
-            if entry.path() == directory.path {
+        let mut children = self.children(&directory.path).await?;
+        while let Some(child) = children.try_next().await? {
+            if child.path == directory.path {
                 continue;
             }
-            let mode = entry.metadata().mode();
-            if mode.is_dir() {
-                // Directory symlinks can be reported without this suffix.
-                if !entry.path().ends_with('/') {
-                    continue;
-                }
-                validate_entry(&self.folder, &entry)?;
+            validate_entry(&self.folder, &child.path, child.is_dir)?;
+            let relative = child
+                .path
+                .strip_prefix(folder_prefix(&self.folder))
+                .expect("validated descendant");
+            if child.is_dir {
                 let matching = if directory.matching == DirectoryMatch::All {
                     DirectoryMatch::All
                 } else {
-                    let relative = entry
-                        .path()
-                        .strip_prefix(folder_prefix(&self.folder))
-                        .expect("validated descendant");
                     self.glob
                         .as_ref()
                         .map_or(DirectoryMatch::All, |glob| glob.match_directory(relative))
@@ -129,45 +124,32 @@ impl Traversal {
                 if matching == DirectoryMatch::None {
                     continue;
                 }
-                // Handlers hold directories until the queue closes, so emitting
-                // one before its children are listed is safe.
-                if matching == DirectoryMatch::All
-                    && !send(&files, entry.path(), 0, EntryKind::Directory).await
-                {
+                // A fully selected directory is itself selected. Deletion
+                // handlers remove it only after the queue closes.
+                if matching == DirectoryMatch::All && !send(&files, &child).await {
                     return Ok(());
                 }
                 if directories
                     .send(Directory {
-                        path: entry.path().to_owned(),
+                        path: child.path.clone(),
                         matching,
                     })
                     .is_err()
                 {
                     tracing::warn!(
-                        directory = entry.path(),
+                        directory = child.path,
                         "directory queue closed; stopping listing task"
                     );
                     return Ok(());
                 }
             } else {
-                // OpenDAL's fs lister does not follow symlinks: links (to files,
-                // directories, or nothing) and special files arrive as unknown.
-                let (kind, size) = if mode.is_file() {
-                    (EntryKind::File, entry.metadata().content_length())
-                } else {
-                    (EntryKind::Other, 0)
-                };
-                validate_entry(&self.folder, &entry)?;
                 self.progress.record();
                 if (directory.matching == DirectoryMatch::All
-                    || self.glob.as_ref().is_none_or(|glob| {
-                        let relative = entry
-                            .path()
-                            .strip_prefix(folder_prefix(&self.folder))
-                            .expect("validated descendant");
-                        glob.is_match(relative)
-                    }))
-                    && !send(&files, entry.path(), size, kind).await
+                    || self
+                        .glob
+                        .as_ref()
+                        .is_none_or(|glob| glob.is_match(relative)))
+                    && !send(&files, &child).await
                 {
                     return Ok(());
                 }
@@ -175,19 +157,99 @@ impl Traversal {
         }
         Ok(())
     }
+
+    /// Children of one directory. OpenDAL's `fs` operator stats entries it
+    /// cannot classify, which follows symlinks: directory links come back as
+    /// directories and dangling links disappear. Local directories are
+    /// therefore read natively, never following links.
+    async fn children(&self, directory: &str) -> Result<BoxStream<'static, Result<Child>>> {
+        let info = self.operator.info();
+        if info.scheme() != "fs" {
+            let lister = self
+                .operator
+                .lister_with(directory)
+                .recursive(false)
+                .limit(self.options.backend_page_size)
+                .await?;
+            return Ok(lister
+                .map_ok(|entry| Child {
+                    path: entry.path().to_owned(),
+                    is_dir: entry.metadata().is_dir(),
+                    size: entry.metadata().content_length(),
+                })
+                .map_err(Error::from)
+                .boxed());
+        }
+
+        let local = PathBuf::from(info.root()).join(directory.trim_start_matches('/'));
+        let read_dir = fs::read_dir(&local)
+            .await
+            .map_err(|error| Error::io_with_source(format!("list {local:?}"), error))?;
+        let prefix = folder_prefix(directory).to_owned();
+        Ok(stream::try_unfold(read_dir, move |mut read_dir| {
+            let prefix = prefix.clone();
+            async move {
+                while let Some(entry) = read_dir
+                    .next_entry()
+                    .await
+                    .map_err(|error| Error::io_with_source("list local directory", error))?
+                {
+                    let name = entry.file_name();
+                    let Some(name) = name.to_str() else {
+                        return Err(Error::unexpected_entry(&prefix, &name.to_string_lossy()));
+                    };
+                    let path = format!("{prefix}{name}");
+                    // `DirEntry::file_type` does not follow symlinks.
+                    let file_type = match entry.file_type().await {
+                        Ok(file_type) => file_type,
+                        // Removed between readdir and stat.
+                        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                        Err(error) => {
+                            return Err(Error::io_with_source(format!("stat {path:?}"), error));
+                        }
+                    };
+                    let child = if file_type.is_dir() {
+                        Child {
+                            path: format!("{path}/"),
+                            is_dir: true,
+                            size: 0,
+                        }
+                    } else if file_type.is_file() {
+                        let size = entry.metadata().await.map_or(0, |metadata| metadata.len());
+                        Child {
+                            path,
+                            is_dir: false,
+                            size,
+                        }
+                    } else {
+                        // Symlinks and special files: the entry itself, size 0.
+                        Child {
+                            path,
+                            is_dir: false,
+                            size: 0,
+                        }
+                    };
+                    return Ok(Some((child, read_dir)));
+                }
+                Ok(None)
+            }
+        })
+        .boxed())
+    }
+}
+
+/// One listed entry. Directory paths end with `/`.
+struct Child {
+    path: String,
+    is_dir: bool,
+    size: u64,
 }
 
 /// Queue a selected entry; false means the consumer is gone.
-async fn send(
-    files: &mpsc::Sender<Result<SelectedFile>>,
-    path: &str,
-    size: u64,
-    kind: EntryKind,
-) -> bool {
+async fn send(files: &mpsc::Sender<Result<SelectedFile>>, child: &Child) -> bool {
     let file = SelectedFile {
-        path: path.to_owned(),
-        size,
-        kind,
+        path: child.path.clone(),
+        size: child.size,
     };
     files.send(Ok(file)).await.is_ok()
 }

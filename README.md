@@ -58,18 +58,16 @@ files; `*` matches one path component and `**` includes nested files.
 `backend_page_size` defaults to 1024 and is a hint for OpenDAL's backend requests.
 Ordering, continuation, and path normalization follow OpenDAL.
 
-Both backends use the same OpenDAL listing; `SelectedFile::kind` says what each
-path is. Symbolic links are never followed, like `rm -r`:
+Symbolic links are never followed, like `rm -r`. On a local filesystem,
+directories are read natively, because OpenDAL's `fs` operator resolves links
+while listing. A link (to a file, a directory, or nothing) is listed as an entry
+of size zero and deleting it removes only the link. Hard links are ordinary file
+names.
 
-- `File`: a regular file or object. Hard links are ordinary file names; deleting
-  one removes that name and leaves other names and the data intact.
-- `Other`: a local symlink (to a file, a directory, or nothing), or a special
-  file. Deleting it removes the link itself; the target is never touched, even
-  inside the folder or for link cycles.
-- `Directory`: a directory below the folder whose whole subtree is selected
-  (`All`, e.g. `sub/` for `sub/**`, or every directory without a glob). The
-  selected folder itself is kept. On S3 this removes `prefix/` marker objects.
-  Partially selected directories (e.g. under `**/*.log`) are never emitted.
+A directory whose whole subtree is selected (e.g. `sub/` for `sub/**`, or every
+directory without a glob) is also listed, with a trailing `/`
+(`SelectedFile::is_dir`). The selected folder itself is kept. On S3 this
+deletes `prefix/` marker objects.
 
 Each directory is listed non-recursively in its own Tokio task. Discovered
 subdirectories are dispatched as task slots become available. `list_concurrency`
@@ -103,13 +101,9 @@ Handlers consume one `FileQueue` containing operator-relative paths and sizes:
   `S3DeleteOptions::MAX_BATCH_SIZE`. Processes up to `concurrency` batches at
   once (default 4); queue EOF flushes the final partial batch.
 - `FsDeletionHandler`: individual unlinks with tunable `concurrency` (default 16),
-  using the `fs` operator's root. It does not use OpenDAL's delete, which
-  follows symlinks.
+  using the `fs` operator's root (OpenDAL's delete follows symlinks). Directories
+  are removed after the queue closes, deepest first, and only if empty.
 
-Both deletion handlers run in the same two phases: non-directory entries are
-deleted while listing continues; directories are held until the queue closes,
-then removed deepest first, one level at a time. A directory is removed only if
-empty; already-missing paths count as deleted.
 - `LogHandler::new("/tmp/selected.txt").await?`: dry run, writing raw paths one
   per line through `tokio::fs`. Creates or truncates the file; keep it outside
   the selected folder.

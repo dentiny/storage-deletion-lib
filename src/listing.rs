@@ -44,23 +44,16 @@ pub struct SelectedFile {
     /// Folder-relative in `next_file`; operator-relative in a handler queue.
     /// Directory paths end with `/`.
     pub path: String,
-    /// Bytes for regular files; zero for other kinds.
+    /// Bytes for regular files; zero for directories and symlinks.
     pub size: u64,
-    pub kind: EntryKind,
 }
 
-/// What a selected path refers to. Symbolic links are never followed.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
-pub enum EntryKind {
-    /// A regular file or object. A hard link is just another file name.
-    File,
-    /// A directory or S3 prefix below the folder whose whole subtree is
-    /// selected; deletion handlers remove it after its contents. The selected
-    /// folder itself is never emitted.
-    Directory,
-    /// A symbolic link, junction, or special file on a local filesystem.
-    /// Deleting it removes the entry itself, never its target.
-    Other,
+impl SelectedFile {
+    /// A fully selected directory (or S3 prefix), removed after its contents.
+    /// Symbolic links are never directories: they are deleted, not followed.
+    pub fn is_dir(&self) -> bool {
+        self.path.ends_with('/')
+    }
 }
 
 /// Concurrent directory listing feeding a bounded file queue.

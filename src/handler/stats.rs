@@ -1,6 +1,6 @@
 use tokio::sync::Mutex;
 
-use crate::{EntryKind, SelectedFile};
+use crate::SelectedFile;
 
 /// Confirmed completed operations and their sizes from listing metadata.
 /// Byte totals describe the listed files, not storage space reclaimed.
@@ -32,7 +32,7 @@ impl Stats {
         let mut summary = self.0.lock().await;
         // A completed S3 batch may cross several logging boundaries.
         for entry in entries {
-            if entry.kind == EntryKind::Directory {
+            if entry.is_dir() {
                 summary.directories += 1;
                 continue;
             }

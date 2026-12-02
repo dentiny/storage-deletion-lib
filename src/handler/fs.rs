@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use opendal::Operator;
 use tokio::fs;
 
-use super::phased::{self, Phases, Remove};
+use futures::{TryStreamExt, future};
+
 use super::stats::Stats;
 use crate::validation::validate_queued_path;
 use crate::{
-    DEFAULT_PROGRESS_INTERVAL, EntryKind, Error, FileQueue, Handler, HandlerSummary, Result,
-    SelectedFile,
+    DEFAULT_PROGRESS_INTERVAL, Error, FileQueue, Handler, HandlerSummary, Result, SelectedFile,
 };
 
 #[derive(Clone, Debug)]
@@ -29,8 +29,8 @@ impl Default for FsDeleteOptions {
 }
 
 /// Delete entries under a local filesystem operator's root without following
-/// symlinks: files, hard-link names, and links are unlinked as they arrive;
-/// directories are removed afterwards, deepest first, and only when empty.
+/// symlinks: files and links are unlinked concurrently as they arrive;
+/// directories are removed after the queue closes, deepest first.
 pub struct FsDeletionHandler {
     root: PathBuf,
     options: FsDeleteOptions,
@@ -38,8 +38,8 @@ pub struct FsDeletionHandler {
 }
 
 impl FsDeletionHandler {
-    /// `operator` must be an OpenDAL `fs` operator; only its root is used.
-    /// OpenDAL's own delete follows symlinks, so entries are removed natively.
+    /// `operator` must be an OpenDAL `fs` operator; only its root is used,
+    /// because OpenDAL's delete follows symlinks.
     pub fn new(operator: Operator, options: FsDeleteOptions) -> Result<Self> {
         options.validate()?;
         Ok(Self {
@@ -49,20 +49,27 @@ impl FsDeletionHandler {
         })
     }
 
-    async fn remove_one(&self, file: &SelectedFile) -> Result<()> {
+    async fn remove(&self, file: SelectedFile) -> Result<()> {
         let path = self.root.join(validate_queued_path(&file.path)?);
-        let result = match file.kind {
-            EntryKind::Directory => fs::remove_dir(&path).await,
-            EntryKind::File | EntryKind::Other => unlink(&path).await,
+        let result = if file.is_dir() {
+            fs::remove_dir(&path).await
+        } else {
+            unlink(&path).await
         };
         match result {
-            // Already gone, e.g. removed concurrently.
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(Error::io_with_source(
-                format!("delete {:?}", file.path),
-                error,
-            )),
-            _ => Ok(()),
+            // Already gone counts as deleted.
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(Error::io_with_source(
+                    format!("delete {:?}", file.path),
+                    error,
+                ));
+            }
+            _ => {}
         }
+        self.stats
+            .record(std::slice::from_ref(&file), self.options.progress_interval)
+            .await;
+        Ok(())
     }
 }
 
@@ -83,24 +90,27 @@ async fn unlink(path: &Path) -> std::io::Result<()> {
 }
 
 #[async_trait::async_trait]
-impl Remove for FsDeletionHandler {
-    async fn remove(&self, batch: &[SelectedFile]) -> Result<()> {
-        for file in batch {
-            self.remove_one(file).await?;
-        }
-        Ok(())
-    }
-}
-
-#[async_trait::async_trait]
 impl Handler for FsDeletionHandler {
     async fn handle(&self, files: FileQueue) -> Result<()> {
-        let phases = Phases {
-            batch_size: 1,
-            concurrency: self.options.concurrency,
-            progress_interval: self.options.progress_interval,
-        };
-        phased::delete(files, self, &phases, &self.stats).await
+        let mut directories = Vec::new();
+        files
+            .into_stream()
+            .try_filter(|file| {
+                let is_dir = file.is_dir();
+                if is_dir {
+                    directories.push(file.clone());
+                }
+                future::ready(!is_dir)
+            })
+            .try_for_each_concurrent(self.options.concurrency, |file| self.remove(file))
+            .await?;
+        // A descendant's path extends its ancestor's, so descending order
+        // removes every directory after its subdirectories.
+        directories.sort_unstable_by(|a, b| b.path.cmp(&a.path));
+        for directory in directories {
+            self.remove(directory).await?;
+        }
+        Ok(())
     }
 
     async fn summary(&self) -> Vec<HandlerSummary> {
