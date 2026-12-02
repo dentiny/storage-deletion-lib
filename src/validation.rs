@@ -1,7 +1,5 @@
 //! Validation for options, folder paths, and backend entries.
 
-use opendal::Entry;
-
 use crate::listing::ListOptions;
 use crate::path_utils::folder_prefix;
 use crate::{Error, FsDeleteOptions, Result, S3DeleteOptions};
@@ -63,6 +61,17 @@ fn valid_components(path: &str) -> bool {
     !path.contains(['\\', '\0']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+/// Check a handler-queue path before joining it to a local root, and return it
+/// without a leading `/`. Rejects the root itself and anything that could
+/// escape it, using the same component rules as listing.
+pub(crate) fn validate_queued_path(path: &str) -> Result<&str> {
+    let relative = path.trim_start_matches('/');
+    if !valid_components(relative.strip_suffix('/').unwrap_or(relative)) {
+        return Err(Error::unexpected_entry("operator root", path));
+    }
+    Ok(relative)
+}
+
 pub(crate) fn validate_folder(folder: &str) -> Result<()> {
     let path = folder.trim_matches('/');
     let reason = "expected a slash-separated path without empty, dot, or parent components, backslashes, NUL, or surrounding whitespace";
@@ -78,14 +87,13 @@ pub(crate) fn validate_folder(folder: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_entry(directory: &str, entry: &Entry) -> Result<()> {
-    let path = entry.path();
-    if path == directory && entry.metadata().mode().is_dir() {
+pub(crate) fn validate_entry(directory: &str, path: &str, is_dir: bool) -> Result<()> {
+    if path == directory && is_dir {
         return Ok(());
     }
     let prefix = folder_prefix(directory);
     let child = path.strip_prefix(prefix).unwrap_or("");
-    let name = if entry.metadata().mode().is_dir() {
+    let name = if is_dir {
         child.strip_suffix('/').unwrap_or("")
     } else {
         child

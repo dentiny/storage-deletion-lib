@@ -1,8 +1,16 @@
-use futures::TryStreamExt;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+
 use opendal::Operator;
+use tokio::fs;
+
+use futures::{TryStreamExt, future};
 
 use super::stats::Stats;
-use crate::{DEFAULT_PROGRESS_INTERVAL, FileQueue, Handler, HandlerSummary, Result};
+use crate::validation::validate_queued_path;
+use crate::{
+    DEFAULT_PROGRESS_INTERVAL, Error, FileQueue, Handler, HandlerSummary, Result, SelectedFile,
+};
 
 #[derive(Clone, Debug)]
 pub struct FsDeleteOptions {
@@ -20,37 +28,74 @@ impl Default for FsDeleteOptions {
     }
 }
 
-/// Consume listed files through bounded concurrent filesystem deletes.
+/// Delete entries under a local filesystem operator's root without following
+/// symlinks: files and links are unlinked concurrently as they arrive;
+/// directories are removed after the queue closes, deepest first.
 pub struct FsDeletionHandler {
-    operator: Operator,
+    root: PathBuf,
     options: FsDeleteOptions,
     stats: Stats,
 }
 
 impl FsDeletionHandler {
+    /// `operator` must be an OpenDAL `fs` operator; only its root is used,
+    /// because OpenDAL's delete follows symlinks.
     pub fn new(operator: Operator, options: FsDeleteOptions) -> Result<Self> {
         options.validate()?;
         Ok(Self {
-            operator,
+            root: PathBuf::from(operator.info().root()),
             options,
             stats: Stats::new("fs_delete"),
         })
+    }
+
+    async fn remove(&self, file: SelectedFile) -> Result<()> {
+        let path = self.root.join(validate_queued_path(&file.path)?);
+        let result = if file.is_dir() {
+            fs::remove_dir(&path).await
+        } else {
+            // Removes a symlink itself, never its target.
+            fs::remove_file(&path).await
+        };
+        match result {
+            // Already gone counts as deleted.
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(Error::io_with_source(
+                    format!("delete {:?}", file.path),
+                    error,
+                ));
+            }
+            _ => {}
+        }
+        self.stats
+            .record(std::slice::from_ref(&file), self.options.progress_interval)
+            .await;
+        Ok(())
     }
 }
 
 #[async_trait::async_trait]
 impl Handler for FsDeletionHandler {
     async fn handle(&self, files: FileQueue) -> Result<()> {
+        let mut directories = Vec::new();
         files
             .into_stream()
-            .try_for_each_concurrent(self.options.concurrency, |file| async move {
-                self.operator.delete(&file.path).await?;
-                self.stats
-                    .record_deleted(std::slice::from_ref(&file), self.options.progress_interval)
-                    .await;
-                Ok(())
+            .try_filter(|file| {
+                let is_dir = file.is_dir();
+                if is_dir {
+                    directories.push(file.clone());
+                }
+                future::ready(!is_dir)
             })
-            .await
+            .try_for_each_concurrent(self.options.concurrency, |file| self.remove(file))
+            .await?;
+        // A descendant's path extends its ancestor's, so descending order
+        // removes every directory after its subdirectories.
+        directories.sort_unstable_by(|a, b| b.path.cmp(&a.path));
+        for directory in directories {
+            self.remove(directory).await?;
+        }
+        Ok(())
     }
 
     async fn summary(&self) -> Vec<HandlerSummary> {

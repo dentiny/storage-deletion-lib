@@ -38,12 +38,22 @@ impl Default for ListOptions {
     }
 }
 
-/// A selected file and its size at listing time.
+/// A selected entry and its size at listing time.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct SelectedFile {
     /// Folder-relative in `next_file`; operator-relative in a handler queue.
+    /// Directory paths end with `/`.
     pub path: String,
+    /// Bytes for regular files; zero for directories and symlinks.
     pub size: u64,
+}
+
+impl SelectedFile {
+    /// A fully selected directory (or S3 prefix), removed after its contents.
+    /// Symbolic links are never directories: they are deleted, not followed.
+    pub fn is_dir(&self) -> bool {
+        self.path.ends_with('/')
+    }
 }
 
 /// Concurrent directory listing feeding a bounded file queue.

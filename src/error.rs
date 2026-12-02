@@ -22,7 +22,7 @@ pub enum Error {
     /// A backend returned a path that is unsafe to traverse or select.
     #[error(transparent)]
     UnexpectedEntry(ErrorStruct),
-    /// A local log file could not be opened or written.
+    /// A local filesystem or log operation failed.
     #[error(transparent)]
     Io(ErrorStruct),
     /// A background deletion task failed or its queue is closed.
@@ -34,6 +34,11 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    #[track_caller]
+    pub(crate) fn io_with_source(message: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io(ErrorStruct::new(message.into(), ErrorStatus::Permanent).with_source(source))
+    }
+
     #[track_caller]
     pub(crate) fn invalid_folder(folder: &str, reason: &str) -> Self {
         Self::InvalidFolder(ErrorStruct::new(
@@ -134,9 +139,6 @@ impl From<opendal::Error> for Error {
 impl From<std::io::Error> for Error {
     #[track_caller]
     fn from(source: std::io::Error) -> Self {
-        Self::Io(
-            ErrorStruct::new("local log I/O error".to_owned(), ErrorStatus::Permanent)
-                .with_source(source),
-        )
+        Self::io_with_source("local log I/O error", source)
     }
 }

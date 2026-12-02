@@ -55,7 +55,7 @@ impl Handler for S3DeletionHandler {
                 let paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
                 self.operator.delete_iter(paths).await?;
                 self.stats
-                    .record_deleted(&batch, self.options.progress_interval)
+                    .record(&batch, self.options.progress_interval)
                     .await;
                 Ok(())
             })

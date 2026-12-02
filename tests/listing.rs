@@ -161,7 +161,13 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     assert_glob_listing(
         operator.clone(),
         "sub/**",
-        &["sub/b.txt", "sub/d.txt", "sub/deep/e.txt"],
+        &[
+            "sub/",
+            "sub/b.txt",
+            "sub/d.txt",
+            "sub/deep/",
+            "sub/deep/e.txt",
+        ],
         5,
     )
     .await?;
@@ -176,7 +182,7 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     drop(sender);
     assert!(matches!(
         failed.handle(FileQueue::from_receiver(receiver)).await,
-        Err(Error::Storage(_))
+        Err(Error::Io(_))
     ));
     assert_eq!(failed.summary().await[0].files, 0);
 
@@ -347,7 +353,13 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
     assert_glob_listing(
         operator.clone(),
         "sub/**",
-        &["sub/b.txt", "sub/d.txt", "sub/deep/e.txt"],
+        &[
+            "sub/",
+            "sub/b.txt",
+            "sub/d.txt",
+            "sub/deep/",
+            "sub/deep/e.txt",
+        ],
         5,
     )
     .await?;

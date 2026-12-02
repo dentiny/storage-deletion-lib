@@ -165,8 +165,8 @@ async fn main() -> Result<ExitCode> {
         stderr
             .write_all(
                 format!(
-                    "{}: confirmed_files={} total_bytes={}\n",
-                    summary.handler, summary.files, summary.total_bytes
+                    "{}: confirmed_files={} confirmed_directories={} total_bytes={}\n",
+                    summary.handler, summary.files, summary.directories, summary.total_bytes
                 )
                 .as_bytes(),
             )

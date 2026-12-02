@@ -77,7 +77,7 @@ impl Handler for LogHandler {
                 .await?;
             writer.flush().await?;
             self.stats
-                .record_logged(std::slice::from_ref(&file), self.progress_interval)
+                .record(std::slice::from_ref(&file), self.progress_interval)
                 .await;
         }
         Ok(())
