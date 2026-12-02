@@ -8,6 +8,13 @@ filesystems and S3, built on OpenDAL and Tokio. Requires Rust 1.91.
 
 ## CLI
 
+Install the `storage-deletion` binary from crates.io, or from a checkout:
+
+```sh
+cargo install storage-deletion-cli
+cargo install --path cli
+```
+
 ```sh
 # Dry run (default): print selected paths to stdout.
 storage-deletion fs --root /data --folder logs --glob '**/*.log'
