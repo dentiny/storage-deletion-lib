@@ -132,7 +132,6 @@ impl Traversal {
                 // Handlers hold directories until the queue closes, so emitting
                 // one before its children are listed is safe.
                 if matching == DirectoryMatch::All
-                    && self.options.include_directories
                     && !send(&files, entry.path(), 0, EntryKind::Directory).await
                 {
                     return Ok(());

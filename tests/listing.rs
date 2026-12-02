@@ -55,7 +55,6 @@ async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<File
             list_concurrency: 2,
             queue_size: 1,
             progress_interval: 2,
-            ..Default::default()
         },
     )
     .await
@@ -82,7 +81,6 @@ async fn assert_glob_listing(
             list_concurrency: 1,
             queue_size: 1,
             progress_interval: 2,
-            ..Default::default()
         },
     )
     .await?;
@@ -163,7 +161,13 @@ async fn local_fs_listing_and_handlers() -> anyhow::Result<()> {
     assert_glob_listing(
         operator.clone(),
         "sub/**",
-        &["sub/b.txt", "sub/d.txt", "sub/deep/e.txt"],
+        &[
+            "sub/",
+            "sub/b.txt",
+            "sub/d.txt",
+            "sub/deep/",
+            "sub/deep/e.txt",
+        ],
         5,
     )
     .await?;
@@ -350,7 +354,13 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
     assert_glob_listing(
         operator.clone(),
         "sub/**",
-        &["sub/b.txt", "sub/d.txt", "sub/deep/e.txt"],
+        &[
+            "sub/",
+            "sub/b.txt",
+            "sub/d.txt",
+            "sub/deep/",
+            "sub/deep/e.txt",
+        ],
         5,
     )
     .await?;

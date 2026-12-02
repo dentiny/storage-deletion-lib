@@ -16,7 +16,6 @@ fn options(glob: Option<&str>) -> ListOptions {
         glob: glob.map(str::to_owned),
         list_concurrency: 2,
         queue_size: 1,
-        include_directories: true,
         ..Default::default()
     }
 }

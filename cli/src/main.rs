@@ -110,8 +110,6 @@ async fn main() -> Result<ExitCode> {
             list_concurrency: args.list_concurrency,
             queue_size: args.queue_size,
             progress_interval: args.progress_interval,
-            // Remove fully selected directories (S3: `prefix/` markers) too.
-            include_directories: true,
         },
     )
     .await?;

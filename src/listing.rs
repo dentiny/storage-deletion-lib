@@ -24,10 +24,6 @@ pub struct ListOptions {
     pub queue_size: usize,
     /// Files examined between progress logs; must be positive.
     pub progress_interval: u64,
-    /// Also emit directories below the folder whose whole subtree is selected,
-    /// so deletion handlers can remove them after their contents. The selected
-    /// folder itself is never emitted. Defaults to false.
-    pub include_directories: bool,
 }
 
 impl Default for ListOptions {
@@ -38,7 +34,6 @@ impl Default for ListOptions {
             list_concurrency: 128,
             queue_size: 1024,
             progress_interval: DEFAULT_PROGRESS_INTERVAL,
-            include_directories: false,
         }
     }
 }
@@ -59,7 +54,9 @@ pub struct SelectedFile {
 pub enum EntryKind {
     /// A regular file or object. A hard link is just another file name.
     File,
-    /// A directory or S3 prefix; only emitted with `include_directories`.
+    /// A directory or S3 prefix below the folder whose whole subtree is
+    /// selected; deletion handlers remove it after its contents. The selected
+    /// folder itself is never emitted.
     Directory,
     /// A symbolic link, junction, or special file on a local filesystem.
     /// Deleting it removes the entry itself, never its target.

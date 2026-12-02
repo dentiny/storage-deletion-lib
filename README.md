@@ -10,9 +10,8 @@ The workspace contains two independently publishable crates:
 
 The CLI defaults to dry run, using only `LogHandler`. Paths go to stdout unless
 `--log-file` is supplied. Set `--dry-run=false` to use only the FS or S3 deletion
-handler. The CLI does not use `MixedHandler`. It sets `include_directories`, so
-fully selected directories are removed after their contents (or listed with a
-trailing `/` in a dry run).
+handler. The CLI does not use `MixedHandler`. Fully selected directories are
+removed after their contents (or listed with a trailing `/` in a dry run).
 `--root` defaults to `/` and configures OpenDAL's root: a filesystem directory
 or a prefix within an S3 bucket. `--folder` is required and relative to that root.
 Globs are relative to the selected folder. Discovered subdirectories retain
@@ -67,9 +66,10 @@ path is. Symbolic links are never followed, like `rm -r`:
 - `Other`: a local symlink (to a file, a directory, or nothing), or a special
   file. Deleting it removes the link itself; the target is never touched, even
   inside the folder or for link cycles.
-- `Directory`: only emitted with `ListOptions::include_directories`, and only for
-  directories below the folder whose whole subtree is selected (`All`). The
+- `Directory`: a directory below the folder whose whole subtree is selected
+  (`All`, e.g. `sub/` for `sub/**`, or every directory without a glob). The
   selected folder itself is kept. On S3 this removes `prefix/` marker objects.
+  Partially selected directories (e.g. under `**/*.log`) are never emitted.
 
 Each directory is listed non-recursively in its own Tokio task. Discovered
 subdirectories are dispatched as task slots become available. `list_concurrency`
@@ -119,8 +119,7 @@ empty; already-missing paths count as deleted.
 `handler.handle(files.into_queue()).await` waits for queue consumption and all
 handler work. `files.handle(&handler).await` is equivalent. Queue closure means
 all directory tasks are done; there is no separate `finish()` call. Dropping
-the queue cancels outstanding list tasks. Without `include_directories`,
-directories are preserved. The first error stops the handler. Errors or
+the queue cancels outstanding list tasks. The first error stops the handler. Errors or
 cancellation can leave partial work without rollback. Output order is unspecified.
 
 Listing metadata supplies `SelectedFile::size` in bytes, without extra per-file
