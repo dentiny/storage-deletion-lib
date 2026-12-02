@@ -1,41 +1,39 @@
 # storage-deletion-lib
 
-Async recursive file selection, deletion, and dry-run logging using OpenDAL and
-Tokio. Requires Rust 1.91.
+Async recursive file selection, deletion, and dry-run logging for local
+filesystems and S3, built on OpenDAL and Tokio. Requires Rust 1.91.
 
-The workspace contains two independently publishable crates:
+- `storage-deletion-lib` (repository root): listing and handlers.
+- `storage-deletion-cli` (`cli/`): the `storage-deletion` binary.
 
-- `storage-deletion-lib` at the repository root: selection and handlers.
-- `storage-deletion-cli` in `cli/`: the `storage-deletion` binary.
-
-The CLI defaults to dry run, using only `LogHandler`. Paths go to stdout unless
-`--log-file` is supplied. Set `--dry-run=false` to use only the FS or S3 deletion
-handler. The CLI does not use `MixedHandler`. Fully selected directories are
-removed after their contents (or listed with a trailing `/` in a dry run).
-`--root` defaults to `/` and configures OpenDAL's root: a filesystem directory
-or a prefix within an S3 bucket. `--folder` is required and relative to that root.
-Globs are relative to the selected folder. Discovered subdirectories retain
-that same base when matching paths.
+## CLI
 
 ```sh
+# Dry run (default): print selected paths to stdout.
 storage-deletion fs --root /data --folder logs --glob '**/*.log'
 storage-deletion s3 my-bucket --folder logs --log-file /tmp/selected.txt
-storage-deletion s3 my-bucket --root archive --folder logs --glob '**/*.log'
+
+# Delete.
 storage-deletion fs --root /data --folder logs --glob '**/*.log' --dry-run=false
-storage-deletion s3 my-bucket --folder logs --dry-run=false --batch-size 512 --queue-size 1024 --concurrency 4
+storage-deletion s3 my-bucket --root archive --folder logs --dry-run=false --batch-size 512
 ```
 
-S3 credentials use OpenDAL's default credential discovery. `--endpoint` supports
-S3-compatible services, and `--region` defaults to `us-east-1`.
+- `--root` (default `/`): OpenDAL root, a directory or a prefix in the bucket.
+- `--folder` (required): folder to scan, relative to the root. Globs are
+  relative to this folder; `*` matches one path component, `**` any depth.
+- S3 uses OpenDAL's default credential discovery; `--endpoint` and `--region`
+  (default `us-east-1`) support S3-compatible services.
+- Tuning: `--list-concurrency` (128), `--queue-size` (1024),
+  `--concurrency` (16), `--batch-size` (1000), `--progress-interval` (500).
 
-Publish the library first, then the CLI, which depends on its published version:
+Progress is logged to stderr at INFO. On completion, error, or Ctrl+C (exit
+130) the CLI prints a summary to stderr:
 
-```sh
-cargo publish -p storage-deletion-lib
-cargo publish -p storage-deletion-cli
+```text
+log: confirmed_files=4 confirmed_directories=0 total_bytes=16
 ```
 
-Pass a configured OpenDAL `Operator` and a folder relative to its root:
+## Library
 
 ```rust
 use storage_deletion_lib::{FileLister, Handler, ListOptions, Result, S3DeleteOptions, S3DeletionHandler};
@@ -53,119 +51,45 @@ async fn delete(operator: opendal::Operator) -> Result<()> {
 }
 ```
 
-Returned paths and globs are relative to the selected folder. `None` selects all
-files; `*` matches one path component and `**` includes nested files.
-`backend_page_size` defaults to 1024 and is a hint for OpenDAL's backend requests.
-Ordering, continuation, and path normalization follow OpenDAL.
+`FileLister` lists each directory in its own task (`list_concurrency`) and
+feeds a bounded `FileQueue` (`queue_size`), so a slow handler applies
+backpressure instead of growing memory. Directories that cannot match the glob
+are skipped; directories where every descendant matches skip further glob checks.
 
-Symbolic links are never followed, like `rm -r`. On a local filesystem,
-directories are read natively, because OpenDAL's `fs` operator resolves links
-while listing. A link (to a file, a directory, or nothing) is listed as an entry
-of size zero and deleting it removes only the link. Hard links are ordinary file
-names.
+Handlers:
 
-A directory whose whole subtree is selected (e.g. `sub/` for `sub/**`, or every
-directory without a glob) is also listed, with a trailing `/`
-(`SelectedFile::is_dir`). The selected folder itself is kept. On S3 this
-deletes `prefix/` marker objects.
+- `FsDeletionHandler`: concurrent deletes (default 16). Directories are removed
+  after the queue closes, deepest first.
+- `S3DeletionHandler`: batched deletes, up to 1000 paths per batch, 4 batches
+  at a time by default.
+- `LogHandler`: dry run, one path per line to a file or stdout.
+- `MixedHandler`: fans each entry out to several handlers.
 
-Each directory is listed non-recursively in its own Tokio task. Discovered
-subdirectories are dispatched as task slots become available. `list_concurrency`
-defaults to 128; `queue_size` defaults to 1024 and bounds files waiting for the
-handler. Both are tunable and must be positive. Directory discovery uses a
-separate pending-path queue so file backpressure cannot deadlock task dispatch.
-One compiled glob automaton filters files and checks directory prefixes at every
-depth. A directory is skipped only when its folder-relative path, including the
-trailing `/`, reaches a dead state: no descendant can then match. The DFA is
-minimized once; a state that accepts end of input and loops to itself for every
-byte proves that every possible suffix matches. That directory and its
-descendants inherit `All` and bypass further glob checks.
-For example, `*w3*/**` selects every descendant of `3w3w/`, whereas
-`*w3*/**/*.txt` still requires file matching. Directory listing, path validation,
-and progress counting continue in either case. Other states are kept
-conservatively. This uses globset's generated regex without parsing
-glob strings or guessing from whether the directory itself matches. Choose
-`--root` and `--folder` to limit the scan scope further.
+The first error stops a handler; completed work is not rolled back.
+`handler.summary()` reports confirmed file, directory, and byte counts (sizes
+come from listing metadata).
 
-These limits solve different problems: `list_concurrency` caps directory work
-in flight; `queue_size` caps files already listed but not yet processed. A full
-file queue applies backpressure instead of letting a slow handler exhaust memory.
+### Symlinks and directories
 
-The CLI exposes these as `--list-concurrency` and `--queue-size`, independently
-of deletion `--concurrency`. Ensure the process file-descriptor limit has room
-for the chosen directory concurrency, or use a lower list concurrency.
+- Symlinks are never followed, like `rm -r`. They are listed as entries of size
+  0, and deleting one removes only the link. Local directories are read
+  natively because OpenDAL's `fs` operator follows links while listing.
+- A directory whose whole subtree is selected (e.g. `sub/` for `sub/**`) is
+  listed with a trailing `/` (`SelectedFile::is_dir`) and deleted after its
+  contents. The selected folder itself is kept.
 
-Handlers consume one `FileQueue` containing operator-relative paths and sizes:
-
-- `S3DeletionHandler`: tunable `batch_size`, default 1000, valid from 1 to
-  `S3DeleteOptions::MAX_BATCH_SIZE`. Processes up to `concurrency` batches at
-  once (default 4); queue EOF flushes the final partial batch.
-- `FsDeletionHandler`: individual unlinks with tunable `concurrency` (default 16),
-  using the `fs` operator's root (OpenDAL's delete follows symlinks). Directories
-  are removed after the queue closes, deepest first, and only if empty.
-
-- `LogHandler::new("/tmp/selected.txt").await?`: dry run, writing raw paths one
-  per line through `tokio::fs`. Creates or truncates the file; keep it outside
-  the selected folder.
-- `MixedHandler::new(vec![Box::new(logger), Box::new(deletion)])`: fans each file
-  out to bounded child queues in vector order; children consume independently.
-
-`handler.handle(files.into_queue()).await` waits for queue consumption and all
-handler work. `files.handle(&handler).await` is equivalent. Queue closure means
-all directory tasks are done; there is no separate `finish()` call. Dropping
-the queue cancels outstanding list tasks. The first error stops the handler. Errors or
-cancellation can leave partial work without rollback. Output order is unspecified.
-
-Listing metadata supplies `SelectedFile::size` in bytes, without extra per-file
-stat requests for FS or S3. After queue consumption, call
-`handler.summary().await` to get file, directory, and byte counts for completed
-work; symlinks count as files of size zero.
-The log handler counts successful writes; deletion handlers count confirmed
-successful operations. S3 counts only fully successful batches, so partial
-successes from a failed batch are excluded. Sizes are listing snapshots, not
-measurements of reclaimed space. `MixedHandler` reports its children separately.
-
-The CLI prints summaries to stderr on completion, including after processing
-errors, keeping stdout available for dry-run paths:
-
-```text
-log: confirmed_files=4 confirmed_directories=0 total_bytes=16
-```
-
-Listing and deletion progress use `tracing`; library callers configure their own
-subscriber. The CLI logs at INFO level to stderr. `--progress-interval` controls
-how many files trigger a progress message (default 500, must be positive):
-
-```sh
-storage-deletion fs --root /data --folder logs --progress-interval 1000
-```
-
-Listing counts examined files, including those rejected by the glob; pruned
-directories are never examined. Deletion counts confirmed successful deletes.
-The same interval applies in dry run, logging `files` as paths are written.
-Both listing and deletion options expose `progress_interval` to library callers;
-use `LogHandler::with_progress_interval` to configure dry-run logging.
-`FileLister::progress()` returns a shared handle to read the current listing count.
-
-On completion, processing errors, or Ctrl+C, the CLI prints `listed_files` and `deleted_files`
-to stderr. Dry runs always report zero deleted files. Ctrl+C cancels processing,
-prints the current confirmed counts and exits with status 130; in-flight storage
-operations can have effects that were not yet acknowledged.
-
-The library has no Cargo feature switches. FS and S3 backends
-are enabled in OpenDAL. Before using HTTP storage, call
-`opendal::install_default()` or supply a per-operator HTTP transport.
-
-Integration tests cover real local FS (including symlinks, hard links, and
-directory cleanup) and a loopback
-[s3s](https://github.com/s3s-project/s3s) service. They check recursion, glob
-selection, folder boundaries, S3 paging and batches, dry-run logs, FS queues,
-and final-flush errors without cloud credentials.
-The fixtures use two directory task slots and a one-file queue to cover nested
-discovery with backpressure. The S3 fixture checks non-recursive delimiter
-requests and independent continuation tokens for each prefix.
-Local filesystem setup and cleanup use `tokio::fs`.
+## Development
 
 ```sh
 cargo test --locked --workspace
+```
+
+Tests run against a real local filesystem and a loopback
+[s3s](https://github.com/s3s-project/s3s) server; no cloud credentials needed.
+
+Publish the library before the CLI:
+
+```sh
+cargo publish -p storage-deletion-lib
+cargo publish -p storage-deletion-cli
 ```
