@@ -31,9 +31,10 @@ struct Args {
     /// OpenDAL root: filesystem directory or prefix within the S3 bucket.
     #[arg(long, default_value = "/")]
     root: String,
-    /// Directory to scan, relative to the OpenDAL root.
-    #[arg(long)]
-    folder: String,
+    /// Directory to scan, relative to the OpenDAL root. Repeat to process
+    /// several folders in order with the same options.
+    #[arg(long, required = true)]
+    folder: Vec<String>,
     /// Folder-relative glob selecting files; selects everything if omitted.
     #[arg(long)]
     filter_glob: Option<String>,
@@ -106,19 +107,14 @@ async fn main() -> Result<ExitCode> {
         .init();
     opendal::install_default();
     let operator = args.operator().await?;
-    let files = FileLister::new(
-        operator.clone(),
-        &args.folder,
-        ListOptions {
-            filter_glob: args.filter_glob,
-            exclude_glob: args.exclude_glob,
-            backend_page_size: args.backend_page_size,
-            list_concurrency: args.list_concurrency,
-            queue_size: args.queue_size,
-            progress_interval: args.progress_interval,
-        },
-    )
-    .await?;
+    let options = ListOptions {
+        filter_glob: args.filter_glob,
+        exclude_glob: args.exclude_glob,
+        backend_page_size: args.backend_page_size,
+        list_concurrency: args.list_concurrency,
+        queue_size: args.queue_size,
+        progress_interval: args.progress_interval,
+    };
     let handler: Box<dyn Handler> = if args.dry_run {
         let logger = match args.log_file {
             Some(path) => LogHandler::new(path).await?,
@@ -128,14 +124,14 @@ async fn main() -> Result<ExitCode> {
     } else {
         match args.backend {
             Backend::Fs => Box::new(FsDeletionHandler::new(
-                operator,
+                operator.clone(),
                 FsDeleteOptions {
                     concurrency: args.concurrency,
                     progress_interval: args.progress_interval,
                 },
             )?),
             Backend::S3 => Box::new(S3DeletionHandler::new(
-                operator,
+                operator.clone(),
                 S3DeleteOptions {
                     batch_size: args.batch_size,
                     concurrency: args.concurrency,
@@ -144,11 +140,28 @@ async fn main() -> Result<ExitCode> {
             )?),
         }
     };
-    let progress = files.progress();
-    let (result, interrupted) = tokio::select! {
-        result = files.handle(handler.as_ref()) => (result.map_err(anyhow::Error::from), false),
-        signal = tokio::signal::ctrl_c() => (signal.map_err(anyhow::Error::from), true),
-    };
+    // Folders run one at a time; the first error or Ctrl+C stops the rest.
+    let mut listed_files = 0;
+    let mut result = Ok(());
+    let mut interrupted = false;
+    for folder in &args.folder {
+        let files = match FileLister::new(operator.clone(), folder, options.clone()).await {
+            Ok(files) => files,
+            Err(error) => {
+                result = Err(error.into());
+                break;
+            }
+        };
+        let progress = files.progress();
+        (result, interrupted) = tokio::select! {
+            result = files.handle(handler.as_ref()) => (result.map_err(anyhow::Error::from), false),
+            signal = tokio::signal::ctrl_c() => (signal.map_err(anyhow::Error::from), true),
+        };
+        listed_files += progress.listed_files();
+        if result.is_err() || interrupted {
+            break;
+        }
+    }
     let mut stderr = tokio::io::stderr();
     let summaries = handler.summary().await;
     let deleted_files = if args.dry_run {
@@ -160,9 +173,7 @@ async fn main() -> Result<ExitCode> {
         .write_all(
             format!(
                 "progress: listed_files={} deleted_files={} interrupted={}\n",
-                progress.listed_files(),
-                deleted_files,
-                interrupted
+                listed_files, deleted_files, interrupted
             )
             .as_bytes(),
         )
@@ -241,6 +252,14 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn folder_is_repeatable() {
+        let args =
+            Args::try_parse_from(["storage-deletion", "fs", "--folder", "a", "--folder", "b/c"])
+                .unwrap();
+        assert_eq!(args.folder, ["a", "b/c"]);
     }
 
     #[test]
