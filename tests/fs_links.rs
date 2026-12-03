@@ -9,16 +9,16 @@ use opendal::{Operator, services};
 use storage_deletion_lib::{FileLister, FsDeleteOptions, FsDeletionHandler, Handler, ListOptions};
 use tokio::fs;
 
-fn options(glob: Option<&str>) -> ListOptions {
+fn options(filter_glob: Option<&str>) -> ListOptions {
     ListOptions {
-        glob: glob.map(str::to_owned),
+        filter_glob: filter_glob.map(str::to_owned),
         list_concurrency: 2,
         queue_size: 1,
         ..Default::default()
     }
 }
 
-async fn delete(operator: &Operator, glob: Option<&str>) -> anyhow::Result<(u64, u64, u64)> {
+async fn delete(operator: &Operator, filter_glob: Option<&str>) -> anyhow::Result<(u64, u64, u64)> {
     let handler = FsDeletionHandler::new(
         operator.clone(),
         FsDeleteOptions {
@@ -26,7 +26,7 @@ async fn delete(operator: &Operator, glob: Option<&str>) -> anyhow::Result<(u64,
             ..Default::default()
         },
     )?;
-    FileLister::new(operator.clone(), "target", options(glob))
+    FileLister::new(operator.clone(), "target", options(filter_glob))
         .await?
         .handle(&handler)
         .await?;

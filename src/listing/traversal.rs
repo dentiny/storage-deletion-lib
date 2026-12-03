@@ -24,12 +24,15 @@ pub(super) struct Traversal {
     folder: String,
     options: ListOptions,
     /// Matches files and checks whether directory prefixes can still match.
-    glob: Option<SelectionGlob>,
+    filter_glob: Option<SelectionGlob>,
+    /// Paths to skip; an excluded directory is skipped with its subtree.
+    exclude_glob: Option<SelectionGlob>,
     progress: ListProgress,
 }
 
 struct Directory {
     path: String,
+    /// `All` only if every descendant is selected and none is excluded.
     matching: DirectoryMatch,
 }
 
@@ -40,8 +43,13 @@ impl Traversal {
         options: ListOptions,
         progress: ListProgress,
     ) -> Result<Self> {
-        let glob = options
-            .glob
+        let filter_glob = options
+            .filter_glob
+            .as_deref()
+            .map(SelectionGlob::new)
+            .transpose()?;
+        let exclude_glob = options
+            .exclude_glob
             .as_deref()
             .map(SelectionGlob::new)
             .transpose()?;
@@ -49,7 +57,8 @@ impl Traversal {
             operator,
             folder,
             options,
-            glob,
+            filter_glob,
+            exclude_glob,
             progress,
         })
     }
@@ -72,10 +81,7 @@ impl Traversal {
         let mut tasks = JoinSet::new();
         let root = Directory {
             path: self.folder.clone(),
-            matching: self
-                .glob
-                .as_ref()
-                .map_or(DirectoryMatch::All, |glob| glob.match_directory("")),
+            matching: self.directory_match(""),
         };
         if root.matching == DirectoryMatch::None {
             return Ok(());
@@ -117,9 +123,7 @@ impl Traversal {
                 let matching = if directory.matching == DirectoryMatch::All {
                     DirectoryMatch::All
                 } else {
-                    self.glob
-                        .as_ref()
-                        .map_or(DirectoryMatch::All, |glob| glob.match_directory(relative))
+                    self.directory_match(relative)
                 };
                 if matching == DirectoryMatch::None {
                     continue;
@@ -144,11 +148,7 @@ impl Traversal {
                 }
             } else {
                 self.progress.record();
-                if (directory.matching == DirectoryMatch::All
-                    || self
-                        .glob
-                        .as_ref()
-                        .is_none_or(|glob| glob.is_match(relative)))
+                if (directory.matching == DirectoryMatch::All || self.selects(relative))
                     && !send(&files, &child).await
                 {
                     return Ok(());
@@ -156,6 +156,42 @@ impl Traversal {
             }
         }
         Ok(())
+    }
+
+    /// Classify a folder-relative directory (with its trailing `/`, or empty
+    /// for the folder). A directory matching `exclude_glob`, with or without
+    /// its `/`, is skipped. One that may contain excluded paths is never `All`,
+    /// so it is not deleted as a whole.
+    fn directory_match(&self, directory: &str) -> DirectoryMatch {
+        let selected = self
+            .filter_glob
+            .as_ref()
+            .map_or(DirectoryMatch::All, |filter_glob| {
+                filter_glob.match_directory(directory)
+            });
+        let Some(exclude_glob) = &self.exclude_glob else {
+            return selected;
+        };
+        let excluded = exclude_glob.match_directory(directory);
+        if excluded == DirectoryMatch::All
+            || (!directory.is_empty() && exclude_glob.is_match(directory.trim_end_matches('/')))
+        {
+            DirectoryMatch::None
+        } else if selected == DirectoryMatch::All && excluded != DirectoryMatch::None {
+            DirectoryMatch::Possible
+        } else {
+            selected
+        }
+    }
+
+    fn selects(&self, file: &str) -> bool {
+        self.filter_glob
+            .as_ref()
+            .is_none_or(|filter_glob| filter_glob.is_match(file))
+            && !self
+                .exclude_glob
+                .as_ref()
+                .is_some_and(|exclude_glob| exclude_glob.is_match(file))
     }
 
     /// Children of one directory. OpenDAL's `fs` operator stats entries it
