@@ -411,6 +411,30 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             .into_iter()
             .collect()
     );
+    listed.lock().await.clear();
+    assert_glob_listing(
+        operator.clone(),
+        "**",
+        &[
+            "a.txt",
+            "c.json",
+            "skip/",
+            "skip/ignore.json",
+            "sub/",
+            "sub/b.txt",
+            "sub/d.txt",
+            "sub/deep/",
+            "sub/deep/e.txt",
+        ],
+        6,
+    )
+    .await?;
+    let mut prefixes = listed.lock().await.clone();
+    prefixes.dedup();
+    assert_eq!(
+        prefixes,
+        ["target/", "target/sub/", "target/sub/deep/", "target/skip/"]
+    );
     let log_path = temp_path();
     let expected = assert_handlers(
         operator.clone(),

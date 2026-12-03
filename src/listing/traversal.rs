@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use futures::stream::{self, BoxStream};
 use futures::{StreamExt, TryStreamExt};
 use opendal::Operator;
 use tokio::fs;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 
 use super::{
@@ -36,6 +36,12 @@ struct Directory {
     path: String,
     /// `All` only if every descendant is selected and none is excluded.
     matching: DirectoryMatch,
+}
+
+#[derive(Default)]
+struct PendingDirectories {
+    items: Mutex<Vec<Directory>>,
+    ready: Notify,
 }
 
 impl Traversal {
@@ -81,7 +87,7 @@ impl Traversal {
     async fn run(self: Arc<Self>, files: mpsc::Sender<Result<SelectedFile>>) -> Result<()> {
         // Discovery does not block on task slots or the file queue. Otherwise
         // all active workers could wait for children that cannot be scheduled.
-        let (directories, mut pending) = mpsc::unbounded_channel();
+        let pending = Arc::new(PendingDirectories::default());
         let mut tasks = JoinSet::new();
         let root = Directory {
             path: self.folder.clone(),
@@ -92,16 +98,27 @@ impl Traversal {
         }
         tasks.spawn(
             self.clone()
-                .list_directory(root, files.clone(), directories.clone()),
+                .list_directory(root, files.clone(), pending.clone()),
         );
-        while !tasks.is_empty() || !pending.is_empty() {
+        loop {
+            // Prefer newly discovered subtrees when a listing slot opens.
+            while tasks.len() < self.options.list_concurrency {
+                let Some(directory) = pending.items.lock().unwrap().pop() else {
+                    break;
+                };
+                tasks.spawn(
+                    self.clone()
+                        .list_directory(directory, files.clone(), pending.clone()),
+                );
+            }
+            if tasks.is_empty() {
+                break;
+            }
             tokio::select! {
-                Some(directory) = pending.recv(), if tasks.len() < self.options.list_concurrency => {
-                    tasks.spawn(self.clone().list_directory(directory, files.clone(), directories.clone()));
-                }
-                Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                Some(result) = tasks.join_next() => {
                     result.map_err(Error::background_with_source)??;
                 }
+                _ = pending.ready.notified(), if tasks.len() < self.options.list_concurrency => {}
             }
         }
         Ok(())
@@ -111,7 +128,7 @@ impl Traversal {
         self: Arc<Self>,
         directory: Directory,
         files: mpsc::Sender<Result<SelectedFile>>,
-        directories: mpsc::UnboundedSender<Directory>,
+        pending: Arc<PendingDirectories>,
     ) -> Result<()> {
         if self.flat_s3 && directory.matching == DirectoryMatch::All {
             return self.list_flat(&directory.path, &files).await;
@@ -140,19 +157,11 @@ impl Traversal {
                 if matching == DirectoryMatch::All && !send(&files, &child).await {
                     return Ok(());
                 }
-                if directories
-                    .send(Directory {
-                        path: child.path.clone(),
-                        matching,
-                    })
-                    .is_err()
-                {
-                    tracing::warn!(
-                        directory = child.path,
-                        "directory queue closed; stopping listing task"
-                    );
-                    return Ok(());
-                }
+                pending.items.lock().unwrap().push(Directory {
+                    path: child.path,
+                    matching,
+                });
+                pending.ready.notify_one();
             } else {
                 self.progress.record();
                 if (directory.matching == DirectoryMatch::All || self.selects(relative))
