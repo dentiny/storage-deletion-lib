@@ -20,6 +20,7 @@ cargo install --path cli
 storage-deletion fs --root /data --folder logs --filter-glob '**/*.log'
 storage-deletion s3 my-bucket --folder logs --log-file /tmp/selected.txt
 storage-deletion fs --root /data --folder runs --exclude-glob '{dflash2/drafts,*/keep-*}'
+storage-deletion fs --root /data --folder models --folder hf-exports --folder dflash2
 
 # Delete.
 storage-deletion fs --root /data --folder logs --filter-glob '**/*.log' --dry-run=false
@@ -27,8 +28,10 @@ storage-deletion s3 my-bucket --root archive --folder logs --dry-run=false --bat
 ```
 
 - `--root` (default `/`): OpenDAL root, a directory or a prefix in the bucket.
-- `--folder` (required): folder to scan, relative to the root. Globs are
-  relative to this folder; `*` matches one path component, `**` any depth.
+- `--folder` (required, repeatable): folder to scan, relative to the root.
+  Several folders run one after another with the same options and one
+  combined summary; the first error stops the rest. Globs are relative to
+  each folder; `*` matches one path component, `**` any depth.
 - `--exclude-glob`: folder-relative glob to skip (`{a,b}` for several). A
   matching directory (no `/**` needed) is skipped with everything below it. A
   directory that may contain excluded paths is kept, so a pattern like
