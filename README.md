@@ -38,6 +38,9 @@ storage-deletion s3 my-bucket --root archive --folder logs --dry-run=false --bat
   `**/*.log` keeps every directory.
 - S3 uses OpenDAL's default credential discovery; `--endpoint` and `--region`
   (default `us-east-1`) support S3-compatible services.
+- `--flat-s3-listing` uses one recursive pagination chain per fully selected S3
+  subtree. It can reduce LIST requests for many small prefixes. Selective
+  subtrees still use per-prefix listing with glob pruning.
 - Tuning: `--list-concurrency` (128), `--queue-size` (1024),
   `--concurrency` (16), `--batch-size` (1000), `--progress-interval` (500).
 
@@ -70,6 +73,8 @@ async fn delete(operator: opendal::Operator) -> Result<()> {
 feeds a bounded `FileQueue` (`queue_size`), so a slow handler applies
 backpressure instead of growing memory. Directories that cannot match the glob
 are skipped; directories where every descendant matches skip further glob checks.
+`FileLister::new_flat_s3` enables flat listing for those S3 subtrees. It tracks
+their distinct directory paths to preserve directory selection and counts.
 
 Handlers:
 
