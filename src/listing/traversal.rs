@@ -114,12 +114,12 @@ impl Traversal {
             if child.path == directory.path {
                 continue;
             }
-            validate_entry(&self.folder, &child.path, child.is_dir)?;
+            validate_entry(&self.folder, &child.path, child.is_dir())?;
             let relative = child
                 .path
                 .strip_prefix(folder_prefix(&self.folder))
                 .expect("validated descendant");
-            if child.is_dir {
+            if child.is_dir() {
                 let matching = if directory.matching == DirectoryMatch::All {
                     DirectoryMatch::All
                 } else {
@@ -210,8 +210,11 @@ impl Traversal {
             return Ok(lister
                 .map_ok(|entry| Child {
                     path: entry.path().to_owned(),
-                    is_dir: entry.metadata().is_dir(),
-                    size: entry.metadata().content_length(),
+                    kind: if entry.metadata().is_dir() {
+                        ChildKind::Directory(entry.metadata().content_length())
+                    } else {
+                        ChildKind::KnownSize(entry.metadata().content_length())
+                    },
                 })
                 .map_err(Error::from)
                 .boxed());
@@ -247,22 +250,18 @@ impl Traversal {
                     let child = if file_type.is_dir() {
                         Child {
                             path: format!("{path}/"),
-                            is_dir: true,
-                            size: 0,
+                            kind: ChildKind::Directory(0),
                         }
                     } else if file_type.is_file() {
-                        let size = entry.metadata().await.map_or(0, |metadata| metadata.len());
                         Child {
                             path,
-                            is_dir: false,
-                            size,
+                            kind: ChildKind::LocalFile(entry),
                         }
                     } else {
                         // Symlinks and special files: the entry itself, size 0.
                         Child {
                             path,
-                            is_dir: false,
-                            size: 0,
+                            kind: ChildKind::KnownSize(0),
                         }
                     };
                     return Ok(Some((child, read_dir)));
@@ -277,15 +276,31 @@ impl Traversal {
 /// One listed entry. Directory paths end with `/`.
 struct Child {
     path: String,
-    is_dir: bool,
-    size: u64,
+    kind: ChildKind,
+}
+
+enum ChildKind {
+    Directory(u64),
+    KnownSize(u64),
+    LocalFile(fs::DirEntry),
+}
+
+impl Child {
+    fn is_dir(&self) -> bool {
+        matches!(self.kind, ChildKind::Directory(_))
+    }
 }
 
 /// Queue a selected entry; false means the consumer is gone.
 async fn send(files: &mpsc::Sender<Result<SelectedFile>>, child: &Child) -> bool {
+    // Size is only needed for entries that passed selection.
+    let size = match &child.kind {
+        ChildKind::Directory(size) | ChildKind::KnownSize(size) => *size,
+        ChildKind::LocalFile(entry) => entry.metadata().await.map_or(0, |metadata| metadata.len()),
+    };
     let file = SelectedFile {
         path: child.path.clone(),
-        size: child.size,
+        size,
     };
     files.send(Ok(file)).await.is_ok()
 }
