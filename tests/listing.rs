@@ -229,25 +229,28 @@ impl S3 for S3Fixture {
         self.listed.lock().await.push(prefix.to_owned());
         assert!(prefix.starts_with("target/"));
         assert_eq!(input.max_keys, Some(1));
-        assert_eq!(input.delimiter.as_deref(), Some("/"));
+        let hierarchical = input.delimiter.as_deref() == Some("/");
+        assert!(hierarchical || input.delimiter.is_none());
         let index: usize = input
             .continuation_token
             .as_deref()
             .map_or(0, |token| token.parse().unwrap());
         let keys: BTreeSet<_> = KEYS
             .iter()
+            .chain(["target/", "target/sub/"].iter())
             .filter_map(|key| {
                 let relative = key.strip_prefix(prefix)?;
-                Some(match relative.split_once('/') {
-                    Some((directory, _)) => format!("{prefix}{directory}/"),
-                    None => key.to_string(),
-                })
+                if hierarchical && let Some((directory, _)) = relative.split_once('/') {
+                    Some(format!("{prefix}{directory}/"))
+                } else {
+                    Some(key.to_string())
+                }
             })
             .collect();
         let keys: Vec<_> = keys.into_iter().collect();
         let next = (index + 1 < keys.len()).then(|| (index + 1).to_string());
         let key = &keys[index];
-        let directory = key.ends_with('/');
+        let directory = hierarchical && key != prefix && key.ends_with('/');
         Ok(S3Response::new(ListObjectsV2Output {
             common_prefixes: directory.then(|| {
                 vec![CommonPrefix {
@@ -352,6 +355,7 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
             .into_iter()
             .collect()
     );
+    listed.lock().await.clear();
     assert_glob_listing(
         operator.clone(),
         "sub/**",
@@ -365,6 +369,48 @@ async fn s3_listing_and_handlers() -> anyhow::Result<()> {
         5,
     )
     .await?;
+    let hierarchical = listed.lock().await.len();
+    listed.lock().await.clear();
+    let mut files = FileLister::new_flat_s3(
+        operator.clone(),
+        "target",
+        ListOptions {
+            filter_glob: Some("sub/**".into()),
+            backend_page_size: 1,
+            queue_size: 1,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut flat = Vec::new();
+    while let Some(file) = files.next_file().await? {
+        flat.push((file.path, file.size));
+    }
+    flat.sort();
+    let flat: Vec<_> = flat
+        .iter()
+        .map(|(path, size)| (path.as_str(), *size))
+        .collect();
+    assert_eq!(
+        flat,
+        [
+            ("sub/", 0),
+            ("sub/b.txt", 4),
+            ("sub/d.txt", 4),
+            ("sub/deep/", 0),
+            ("sub/deep/e.txt", 4)
+        ]
+    );
+    assert_eq!(files.progress().listed_files(), 5);
+    let flat_requests = listed.lock().await.clone();
+    assert!(flat_requests.len() < hierarchical);
+    assert_eq!(
+        flat_requests.into_iter().collect::<BTreeSet<_>>(),
+        ["target/", "target/sub/"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
     let log_path = temp_path();
     let expected = assert_handlers(
         operator.clone(),

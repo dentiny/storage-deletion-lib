@@ -70,12 +70,45 @@ pub struct FileLister {
 
 impl FileLister {
     pub async fn new(operator: Operator, folder: &str, options: ListOptions) -> Result<Self> {
+        Self::new_inner(operator, folder, options, false)
+    }
+
+    /// List fully selected S3 subtrees with one recursive listing per subtree.
+    /// Partially selected subtrees still use glob pruning and per-prefix listing.
+    /// This trades prefix-list requests for a single pagination chain per
+    /// subtree and keeps a set of its directory paths until that chain ends.
+    pub async fn new_flat_s3(
+        operator: Operator,
+        folder: &str,
+        options: ListOptions,
+    ) -> Result<Self> {
+        if operator.info().scheme() != "s3" {
+            return Err(crate::Error::invalid_option_with_reason(
+                "flat_s3_listing",
+                "requires an S3 operator",
+            ));
+        }
+        Self::new_inner(operator, folder, options, true)
+    }
+
+    fn new_inner(
+        operator: Operator,
+        folder: &str,
+        options: ListOptions,
+        flat_s3: bool,
+    ) -> Result<Self> {
         validate_folder(folder)?;
         options.validate()?;
         let folder = normalize_folder(folder);
         let progress = ListProgress::new(options.progress_interval);
-        let queue =
-            traversal::Traversal::new(operator, folder.clone(), options, progress.clone())?.start();
+        let queue = traversal::Traversal::new(
+            operator,
+            folder.clone(),
+            options,
+            progress.clone(),
+            flat_s3,
+        )?
+        .start();
         Ok(Self {
             folder,
             queue,

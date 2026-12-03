@@ -56,6 +56,9 @@ struct Args {
     /// Maximum concurrent directory-list tasks.
     #[arg(long, default_value_t = 128)]
     list_concurrency: usize,
+    /// List fully selected S3 subtrees without a delimiter.
+    #[arg(long)]
+    flat_s3_listing: bool,
     /// Files between listing, deletion, and dry-run progress logs.
     #[arg(long, default_value_t = DEFAULT_PROGRESS_INTERVAL, value_parser = clap::value_parser!(u64).range(1..))]
     progress_interval: u64,
@@ -145,7 +148,12 @@ async fn main() -> Result<ExitCode> {
     let mut result = Ok(());
     let mut interrupted = false;
     for folder in &args.folder {
-        let files = match FileLister::new(operator.clone(), folder, options.clone()).await {
+        let listing = if args.flat_s3_listing {
+            FileLister::new_flat_s3(operator.clone(), folder, options.clone()).await
+        } else {
+            FileLister::new(operator.clone(), folder, options.clone()).await
+        };
+        let files = match listing {
             Ok(files) => files,
             Err(error) => {
                 result = Err(error.into());

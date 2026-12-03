@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use std::io::ErrorKind;
@@ -23,6 +24,7 @@ pub(super) struct Traversal {
     operator: Operator,
     folder: String,
     options: ListOptions,
+    flat_s3: bool,
     /// Matches files and checks whether directory prefixes can still match.
     filter_glob: Option<SelectionGlob>,
     /// Paths to skip; an excluded directory is skipped with its subtree.
@@ -42,6 +44,7 @@ impl Traversal {
         folder: String,
         options: ListOptions,
         progress: ListProgress,
+        flat_s3: bool,
     ) -> Result<Self> {
         let filter_glob = options
             .filter_glob
@@ -57,6 +60,7 @@ impl Traversal {
             operator,
             folder,
             options,
+            flat_s3,
             filter_glob,
             exclude_glob,
             progress,
@@ -109,7 +113,10 @@ impl Traversal {
         files: mpsc::Sender<Result<SelectedFile>>,
         directories: mpsc::UnboundedSender<Directory>,
     ) -> Result<()> {
-        let mut children = self.children(&directory.path).await?;
+        if self.flat_s3 && directory.matching == DirectoryMatch::All {
+            return self.list_flat(&directory.path, &files).await;
+        }
+        let mut children = self.children(&directory.path, false).await?;
         while let Some(child) = children.try_next().await? {
             if child.path == directory.path {
                 continue;
@@ -158,6 +165,50 @@ impl Traversal {
         Ok(())
     }
 
+    async fn list_flat(
+        &self,
+        directory: &str,
+        files: &mpsc::Sender<Result<SelectedFile>>,
+    ) -> Result<()> {
+        let mut entries = self.children(directory, true).await?;
+        let mut seen = HashSet::new();
+        let prefix = folder_prefix(directory);
+        while let Some(child) = entries.try_next().await? {
+            if child.path == directory && child.is_dir() {
+                continue;
+            }
+            validate_entry(directory, &child.path, child.is_dir())?;
+            let relative = &child.path[prefix.len()..];
+            // A delimiter-free list returns only real keys. Reconstruct the
+            // prefixes that directory-by-directory selection would emit.
+            for (offset, _) in relative.match_indices('/') {
+                let path = &child.path[..prefix.len() + offset + 1];
+                if !seen.contains(path) {
+                    let path = path.to_owned();
+                    seen.insert(path.clone());
+                    if !send(
+                        files,
+                        &Child {
+                            path,
+                            kind: ChildKind::Directory(0),
+                        },
+                    )
+                    .await
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            if !child.is_dir() {
+                self.progress.record();
+                if !send(files, &child).await {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Classify a folder-relative directory (with its trailing `/`, or empty
     /// for the folder). A directory matching `exclude_glob`, with or without
     /// its `/`, is skipped. One that may contain excluded paths is never `All`,
@@ -194,17 +245,21 @@ impl Traversal {
                 .is_some_and(|exclude_glob| exclude_glob.is_match(file))
     }
 
-    /// Children of one directory. OpenDAL's `fs` operator stats entries it
+    /// Entries of one directory. OpenDAL's `fs` operator stats entries it
     /// cannot classify, which follows symlinks: directory links come back as
     /// directories and dangling links disappear. Local directories are
     /// therefore read natively, never following links.
-    async fn children(&self, directory: &str) -> Result<BoxStream<'static, Result<Child>>> {
+    async fn children(
+        &self,
+        directory: &str,
+        recursive: bool,
+    ) -> Result<BoxStream<'static, Result<Child>>> {
         let info = self.operator.info();
         if info.scheme() != "fs" {
             let lister = self
                 .operator
                 .lister_with(directory)
-                .recursive(false)
+                .recursive(recursive)
                 .limit(self.options.backend_page_size)
                 .await?;
             return Ok(lister
