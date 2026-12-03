@@ -55,6 +55,7 @@ async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<File
             list_concurrency: 2,
             queue_size: 1,
             progress_interval: 2,
+            ..Default::default()
         },
     )
     .await
@@ -81,6 +82,7 @@ async fn assert_glob_listing(
             list_concurrency: 1,
             queue_size: 1,
             progress_interval: 2,
+            ..Default::default()
         },
     )
     .await?;
