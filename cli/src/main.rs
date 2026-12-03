@@ -37,10 +37,10 @@ struct Args {
     /// Folder-relative glob selecting files; selects everything if omitted.
     #[arg(long)]
     glob: Option<String>,
-    /// Folder-relative glob to skip; repeatable. A matching directory is
-    /// skipped with everything below it.
+    /// Folder-relative glob to skip; use `{a,b}` for several patterns. A
+    /// matching directory is skipped with everything below it.
     #[arg(long)]
-    exclude: Vec<String>,
+    exclude: Option<String>,
     /// Set false to delete selected files.
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     dry_run: bool,

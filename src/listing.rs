@@ -15,9 +15,10 @@ pub use queue::FileQueue;
 pub struct ListOptions {
     /// Folder-relative glob; `**` includes nested files.
     pub glob: Option<String>,
-    /// Folder-relative globs to skip. A matching directory (with or without
-    /// its trailing `/`) is skipped with everything below it.
-    pub exclude: Vec<String>,
+    /// Folder-relative glob to skip; use `{a,b}` for several patterns. A
+    /// matching directory (with or without its trailing `/`) is skipped with
+    /// everything below it.
+    pub exclude: Option<String>,
     /// Backend page-size hint for each directory request.
     pub backend_page_size: usize,
     /// Maximum simultaneous directory list tasks.
@@ -33,7 +34,7 @@ impl Default for ListOptions {
     fn default() -> Self {
         Self {
             glob: None,
-            exclude: Vec::new(),
+            exclude: None,
             backend_page_size: 1024,
             list_concurrency: 128,
             queue_size: 1024,

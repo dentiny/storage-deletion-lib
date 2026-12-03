@@ -5,13 +5,10 @@ use opendal::{Operator, services};
 use storage_deletion_lib::{FileLister, FsDeleteOptions, FsDeletionHandler, ListOptions};
 use tokio::fs;
 
-fn options(glob: Option<&str>, exclude: &[&str]) -> ListOptions {
+fn options(glob: Option<&str>, exclude: &str) -> ListOptions {
     ListOptions {
         glob: glob.map(str::to_owned),
-        exclude: exclude
-            .iter()
-            .map(|pattern| (*pattern).to_owned())
-            .collect(),
+        exclude: Some(exclude.to_owned()),
         list_concurrency: 2,
         queue_size: 1,
         ..Default::default()
@@ -61,9 +58,9 @@ async fn excluded_paths_are_kept() -> anyhow::Result<()> {
     // A directory name excludes its subtree; a parent with excluded
     // descendants is not selected as a directory. `*.log` matches only
     // top-level files, so other directories stay fully selected.
-    let excluded = ["dflash2/drafts", "*.log"];
+    let excluded = "{dflash2/drafts,*.log}";
     assert_eq!(
-        list(&operator, options(None, &excluded)).await?,
+        list(&operator, options(None, excluded)).await?,
         set(&[
             "models/",
             "models/a.bin",
@@ -75,12 +72,12 @@ async fn excluded_paths_are_kept() -> anyhow::Result<()> {
     );
     // A pattern that can match at any depth keeps every directory.
     assert_eq!(
-        list(&operator, options(Some("models/**"), &["**/*.log"])).await?,
+        list(&operator, options(Some("models/**"), "**/*.log")).await?,
         set(&["models/a.bin"])
     );
     // Excludes also apply inside a glob selection.
     assert_eq!(
-        list(&operator, options(Some("dflash2/**"), &excluded)).await?,
+        list(&operator, options(Some("dflash2/**"), excluded)).await?,
         set(&[
             "dflash2/top.bin",
             "dflash2/run1/",
@@ -89,10 +86,10 @@ async fn excluded_paths_are_kept() -> anyhow::Result<()> {
         ])
     );
     // Excluding the selection root selects nothing.
-    assert!(list(&operator, options(None, &["**"])).await?.is_empty());
+    assert!(list(&operator, options(None, "**")).await?.is_empty());
 
     let handler = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
-    FileLister::new(operator.clone(), "target", options(None, &excluded))
+    FileLister::new(operator.clone(), "target", options(None, excluded))
         .await?
         .handle(&handler)
         .await?;

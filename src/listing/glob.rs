@@ -22,21 +22,10 @@ pub(super) enum DirectoryMatch {
 
 impl SelectionGlob {
     pub(super) fn new(pattern: &str) -> Result<Self> {
-        Self::any(&[pattern])
-    }
-
-    /// One automaton matching a path if any pattern matches it.
-    pub(super) fn any(patterns: &[impl AsRef<str>]) -> Result<Self> {
-        let regexes = patterns
-            .iter()
-            .map(|pattern| {
-                let glob = GlobBuilder::new(pattern.as_ref())
-                    .literal_separator(true)
-                    .backslash_escape(true)
-                    .build()?;
-                Ok(glob.regex().to_owned())
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let glob = GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .backslash_escape(true)
+            .build()?;
         let dfa = dense::Builder::new()
             .syntax(syntax::Config::new().utf8(false).dot_matches_new_line(true))
             .configure(
@@ -44,7 +33,7 @@ impl SelectionGlob {
                     .minimize(true)
                     .dfa_size_limit(Some(10 * (1 << 20))),
             )
-            .build_many(&regexes)?;
+            .build(glob.regex())?;
         Ok(Self(dfa))
     }
 
@@ -142,26 +131,6 @@ mod tests {
                 );
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn any_pattern_matches() -> Result<()> {
-        let glob = SelectionGlob::any(&["drafts", "**/*.log"])?;
-        for (path, expected) in [
-            ("drafts", true),
-            ("a/b.log", true),
-            ("b.log", true),
-            ("drafts/x", false),
-            ("a/b.txt", false),
-        ] {
-            assert_eq!(glob.is_match(path), expected, "{path}");
-        }
-        assert_eq!(glob.match_directory("a/"), DirectoryMatch::Possible);
-        assert_eq!(
-            SelectionGlob::any(&["x/**", "y/**"])?.match_directory("z/"),
-            DirectoryMatch::None
-        );
         Ok(())
     }
 

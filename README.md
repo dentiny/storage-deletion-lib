@@ -19,7 +19,7 @@ cargo install --path cli
 # Dry run (default): print selected paths to stdout.
 storage-deletion fs --root /data --folder logs --glob '**/*.log'
 storage-deletion s3 my-bucket --folder logs --log-file /tmp/selected.txt
-storage-deletion fs --root /data --folder runs --exclude 'dflash2/drafts' --exclude '*/keep-*'
+storage-deletion fs --root /data --folder runs --exclude '{dflash2/drafts,*/keep-*}'
 
 # Delete.
 storage-deletion fs --root /data --folder logs --glob '**/*.log' --dry-run=false
@@ -29,10 +29,10 @@ storage-deletion s3 my-bucket --root archive --folder logs --dry-run=false --bat
 - `--root` (default `/`): OpenDAL root, a directory or a prefix in the bucket.
 - `--folder` (required): folder to scan, relative to the root. Globs are
   relative to this folder; `*` matches one path component, `**` any depth.
-- `--exclude` (repeatable): folder-relative glob to skip. A matching directory
-  (no `/**` needed) is skipped with everything below it. A directory that may
-  contain excluded paths is kept, so a pattern like `**/*.log` keeps every
-  directory.
+- `--exclude`: folder-relative glob to skip (`{a,b}` for several). A matching
+  directory (no `/**` needed) is skipped with everything below it. A directory
+  that may contain excluded paths is kept, so a pattern like `**/*.log` keeps
+  every directory.
 - S3 uses OpenDAL's default credential discovery; `--endpoint` and `--region`
   (default `us-east-1`) support S3-compatible services.
 - Tuning: `--list-concurrency` (128), `--queue-size` (1024),

@@ -51,8 +51,10 @@ impl Traversal {
             .as_deref()
             .map(SelectionGlob::new)
             .transpose()?;
-        let exclude = (!options.exclude.is_empty())
-            .then(|| SelectionGlob::any(&options.exclude))
+        let exclude = options
+            .exclude
+            .as_deref()
+            .map(SelectionGlob::new)
             .transpose()?;
         Ok(Self {
             operator,
