@@ -5,10 +5,10 @@ use opendal::{Operator, services};
 use storage_deletion_lib::{FileLister, FsDeleteOptions, FsDeletionHandler, ListOptions};
 use tokio::fs;
 
-fn options(glob: Option<&str>, exclude: &str) -> ListOptions {
+fn options(filter_glob: Option<&str>, exclude_glob: &str) -> ListOptions {
     ListOptions {
-        filter_glob: glob.map(str::to_owned),
-        exclude_glob: Some(exclude.to_owned()),
+        filter_glob: filter_glob.map(str::to_owned),
+        exclude_glob: Some(exclude_glob.to_owned()),
         list_concurrency: 2,
         queue_size: 1,
         ..Default::default()
