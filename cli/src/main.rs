@@ -35,8 +35,7 @@ struct Args {
     #[arg(long)]
     folder: String,
     /// Folder-relative glob selecting files; selects everything if omitted.
-    /// `--glob` is accepted for compatibility.
-    #[arg(long, alias = "glob")]
+    #[arg(long)]
     filter_glob: Option<String>,
     /// Folder-relative glob to skip; use `{a,b}` for several patterns. A
     /// matching directory is skipped with everything below it.
