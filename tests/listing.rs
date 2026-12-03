@@ -50,7 +50,7 @@ async fn selected_files(operator: Operator) -> storage_deletion_lib::Result<File
         operator,
         "target",
         ListOptions {
-            glob: Some("**/*.txt".into()),
+            filter_glob: Some("**/*.txt".into()),
             backend_page_size: 1,
             list_concurrency: 2,
             queue_size: 1,
@@ -77,7 +77,7 @@ async fn assert_glob_listing(
         operator,
         "target",
         ListOptions {
-            glob: Some(pattern.into()),
+            filter_glob: Some(pattern.into()),
             backend_page_size: 1,
             list_concurrency: 1,
             queue_size: 1,

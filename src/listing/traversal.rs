@@ -32,7 +32,7 @@ pub(super) struct Traversal {
 
 struct Directory {
     path: String,
-    /// Whether descendants are selected by `glob`.
+    /// Whether descendants are selected by `filter_glob`.
     matching: DirectoryMatch,
     /// Whether descendants can be excluded: `None` skips exclusion checks.
     /// Excluded directories are never listed, so this is never `All`.
@@ -47,12 +47,12 @@ impl Traversal {
         progress: ListProgress,
     ) -> Result<Self> {
         let glob = options
-            .glob
+            .filter_glob
             .as_deref()
             .map(SelectionGlob::new)
             .transpose()?;
         let exclude = options
-            .exclude
+            .exclude_glob
             .as_deref()
             .map(SelectionGlob::new)
             .transpose()?;

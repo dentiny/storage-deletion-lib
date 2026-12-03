@@ -17,22 +17,22 @@ cargo install --path cli
 
 ```sh
 # Dry run (default): print selected paths to stdout.
-storage-deletion fs --root /data --folder logs --glob '**/*.log'
+storage-deletion fs --root /data --folder logs --filter-glob '**/*.log'
 storage-deletion s3 my-bucket --folder logs --log-file /tmp/selected.txt
-storage-deletion fs --root /data --folder runs --exclude '{dflash2/drafts,*/keep-*}'
+storage-deletion fs --root /data --folder runs --exclude-glob '{dflash2/drafts,*/keep-*}'
 
 # Delete.
-storage-deletion fs --root /data --folder logs --glob '**/*.log' --dry-run=false
+storage-deletion fs --root /data --folder logs --filter-glob '**/*.log' --dry-run=false
 storage-deletion s3 my-bucket --root archive --folder logs --dry-run=false --batch-size 512
 ```
 
 - `--root` (default `/`): OpenDAL root, a directory or a prefix in the bucket.
 - `--folder` (required): folder to scan, relative to the root. Globs are
   relative to this folder; `*` matches one path component, `**` any depth.
-- `--exclude`: folder-relative glob to skip (`{a,b}` for several). A matching
-  directory (no `/**` needed) is skipped with everything below it. A directory
-  that may contain excluded paths is kept, so a pattern like `**/*.log` keeps
-  every directory.
+- `--exclude-glob`: folder-relative glob to skip (`{a,b}` for several). A
+  matching directory (no `/**` needed) is skipped with everything below it. A
+  directory that may contain excluded paths is kept, so a pattern like
+  `**/*.log` keeps every directory.
 - S3 uses OpenDAL's default credential discovery; `--endpoint` and `--region`
   (default `us-east-1`) support S3-compatible services.
 - Tuning: `--list-concurrency` (128), `--queue-size` (1024),
@@ -56,7 +56,7 @@ async fn delete(operator: opendal::Operator) -> Result<()> {
         ..Default::default()
     })?;
     let files = FileLister::new(operator, "logs", ListOptions {
-        glob: Some("**/*.log".into()),
+        filter_glob: Some("**/*.log".into()),
         ..Default::default()
     }).await?;
     handler.handle(files.into_queue()).await

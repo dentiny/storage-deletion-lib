@@ -7,8 +7,8 @@ use tokio::fs;
 
 fn options(glob: Option<&str>, exclude: &str) -> ListOptions {
     ListOptions {
-        glob: glob.map(str::to_owned),
-        exclude: Some(exclude.to_owned()),
+        filter_glob: glob.map(str::to_owned),
+        exclude_glob: Some(exclude.to_owned()),
         list_concurrency: 2,
         queue_size: 1,
         ..Default::default()

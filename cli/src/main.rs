@@ -35,12 +35,13 @@ struct Args {
     #[arg(long)]
     folder: String,
     /// Folder-relative glob selecting files; selects everything if omitted.
-    #[arg(long)]
-    glob: Option<String>,
+    /// `--glob` is accepted for compatibility.
+    #[arg(long, alias = "glob")]
+    filter_glob: Option<String>,
     /// Folder-relative glob to skip; use `{a,b}` for several patterns. A
     /// matching directory is skipped with everything below it.
     #[arg(long)]
-    exclude: Option<String>,
+    exclude_glob: Option<String>,
     /// Set false to delete selected files.
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     dry_run: bool,
@@ -110,8 +111,8 @@ async fn main() -> Result<ExitCode> {
         operator.clone(),
         &args.folder,
         ListOptions {
-            glob: args.glob,
-            exclude: args.exclude,
+            filter_glob: args.filter_glob,
+            exclude_glob: args.exclude_glob,
             backend_page_size: args.backend_page_size,
             list_concurrency: args.list_concurrency,
             queue_size: args.queue_size,
