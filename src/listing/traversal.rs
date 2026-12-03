@@ -32,11 +32,8 @@ pub(super) struct Traversal {
 
 struct Directory {
     path: String,
-    /// Whether descendants are selected by `filter_glob`.
+    /// `All` only if every descendant is selected and none is excluded.
     matching: DirectoryMatch,
-    /// Whether descendants can be excluded: `None` skips exclusion checks.
-    /// Excluded directories are never listed, so this is never `All`.
-    excluding: DirectoryMatch,
 }
 
 impl Traversal {
@@ -84,15 +81,9 @@ impl Traversal {
         let mut tasks = JoinSet::new();
         let root = Directory {
             path: self.folder.clone(),
-            matching: self
-                .filter_glob
-                .as_ref()
-                .map_or(DirectoryMatch::All, |filter_glob| {
-                    filter_glob.match_directory("")
-                }),
-            excluding: self.exclusion(DirectoryMatch::Possible, ""),
+            matching: self.directory_match(""),
         };
-        if root.matching == DirectoryMatch::None || root.excluding == DirectoryMatch::All {
+        if root.matching == DirectoryMatch::None {
             return Ok(());
         }
         tasks.spawn(
@@ -132,29 +123,20 @@ impl Traversal {
                 let matching = if directory.matching == DirectoryMatch::All {
                     DirectoryMatch::All
                 } else {
-                    self.filter_glob
-                        .as_ref()
-                        .map_or(DirectoryMatch::All, |filter_glob| {
-                            filter_glob.match_directory(relative)
-                        })
+                    self.directory_match(relative)
                 };
-                let excluding = self.exclusion(directory.excluding, relative);
-                if matching == DirectoryMatch::None || excluding == DirectoryMatch::All {
+                if matching == DirectoryMatch::None {
                     continue;
                 }
                 // A fully selected directory is itself selected. Deletion
                 // handlers remove it only after the queue closes.
-                if matching == DirectoryMatch::All
-                    && excluding == DirectoryMatch::None
-                    && !send(&files, &child).await
-                {
+                if matching == DirectoryMatch::All && !send(&files, &child).await {
                     return Ok(());
                 }
                 if directories
                     .send(Directory {
                         path: child.path.clone(),
                         matching,
-                        excluding,
                     })
                     .is_err()
                 {
@@ -166,12 +148,7 @@ impl Traversal {
                 }
             } else {
                 self.progress.record();
-                if (directory.matching == DirectoryMatch::All
-                    || self
-                        .filter_glob
-                        .as_ref()
-                        .is_none_or(|filter_glob| filter_glob.is_match(relative)))
-                    && !self.excluded(directory.excluding, relative)
+                if (directory.matching == DirectoryMatch::All || self.selects(relative))
                     && !send(&files, &child).await
                 {
                     return Ok(());
@@ -181,25 +158,37 @@ impl Traversal {
         Ok(())
     }
 
-    /// Exclusion state of a folder-relative directory (empty for the folder
-    /// itself) below a parent in state `parent`. A pattern matching the
-    /// directory with or without its trailing `/` excludes the whole subtree.
-    fn exclusion(&self, parent: DirectoryMatch, directory: &str) -> DirectoryMatch {
-        let Some(exclude_glob) = self.exclude_glob.as_ref() else {
-            return DirectoryMatch::None;
+    /// Classify a folder-relative directory (with its trailing `/`, or empty
+    /// for the folder). A directory matching `exclude_glob`, with or without
+    /// its `/`, is skipped. One that may contain excluded paths is never `All`,
+    /// so it is not deleted as a whole.
+    fn directory_match(&self, directory: &str) -> DirectoryMatch {
+        let selected = self
+            .filter_glob
+            .as_ref()
+            .map_or(DirectoryMatch::All, |filter_glob| {
+                filter_glob.match_directory(directory)
+            });
+        let Some(exclude_glob) = &self.exclude_glob else {
+            return selected;
         };
-        if parent == DirectoryMatch::None {
+        let excluded = exclude_glob.match_directory(directory);
+        if excluded == DirectoryMatch::All
+            || (!directory.is_empty() && exclude_glob.is_match(directory.trim_end_matches('/')))
+        {
             DirectoryMatch::None
-        } else if !directory.is_empty() && exclude_glob.is_match(directory.trim_end_matches('/')) {
-            DirectoryMatch::All
+        } else if selected == DirectoryMatch::All && excluded != DirectoryMatch::None {
+            DirectoryMatch::Possible
         } else {
-            exclude_glob.match_directory(directory)
+            selected
         }
     }
 
-    fn excluded(&self, parent: DirectoryMatch, file: &str) -> bool {
-        parent != DirectoryMatch::None
-            && self
+    fn selects(&self, file: &str) -> bool {
+        self.filter_glob
+            .as_ref()
+            .is_none_or(|filter_glob| filter_glob.is_match(file))
+            && !self
                 .exclude_glob
                 .as_ref()
                 .is_some_and(|exclude_glob| exclude_glob.is_match(file))

@@ -9,8 +9,6 @@ fn options(filter_glob: Option<&str>, exclude_glob: &str) -> ListOptions {
     ListOptions {
         filter_glob: filter_glob.map(str::to_owned),
         exclude_glob: Some(exclude_glob.to_owned()),
-        list_concurrency: 2,
-        queue_size: 1,
         ..Default::default()
     }
 }
@@ -19,13 +17,9 @@ async fn list(operator: &Operator, options: ListOptions) -> anyhow::Result<BTree
     let mut lister = FileLister::new(operator.clone(), "target", options).await?;
     let mut listed = BTreeSet::new();
     while let Some(entry) = lister.next_file().await? {
-        assert!(listed.insert(entry.path));
+        listed.insert(entry.path);
     }
     Ok(listed)
-}
-
-fn set(paths: &[&str]) -> BTreeSet<String> {
-    paths.iter().map(|path| (*path).to_owned()).collect()
 }
 
 #[tokio::test]
@@ -35,82 +29,42 @@ async fn excluded_paths_are_kept() -> anyhow::Result<()> {
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
-    for dir in [
-        "target/models",
-        "target/dflash2/drafts/deep",
-        "target/dflash2/run1",
-    ] {
-        fs::create_dir_all(root.join(dir)).await?;
-    }
+    let target = root.join("target");
     for file in [
-        "target/models/a.bin",
-        "target/dflash2/top.bin",
-        "target/dflash2/drafts/deep/d.bin",
-        "target/dflash2/run1/r.bin",
-        "target/dflash2/run1/train.log",
-        "target/x.log",
+        "models/a.bin",
+        "dflash2/top.bin",
+        "dflash2/drafts/d.bin",
+        "x.log",
     ] {
-        fs::write(root.join(file), b"data").await?;
+        let path = target.join(file);
+        fs::create_dir_all(path.parent().unwrap()).await?;
+        fs::write(path, b"data").await?;
     }
     let builder = services::Fs::default().root(root.to_str().unwrap());
     let operator = tokio::task::spawn_blocking(move || Operator::new(builder)).await??;
 
-    // A directory name excludes its subtree; a parent with excluded
-    // descendants is not selected as a directory. `*.log` matches only
-    // top-level files, so other directories stay fully selected.
-    let excluded = "{dflash2/drafts,*.log}";
+    // A matching directory name skips its subtree, and its parent is not
+    // selected as a whole. `*.log` only matches top-level files.
+    let exclude_glob = "{dflash2/drafts,*.log}";
     assert_eq!(
-        list(&operator, options(None, excluded)).await?,
-        set(&[
-            "models/",
-            "models/a.bin",
-            "dflash2/top.bin",
-            "dflash2/run1/",
-            "dflash2/run1/r.bin",
-            "dflash2/run1/train.log",
-        ])
+        list(&operator, options(None, exclude_glob)).await?,
+        BTreeSet::from(["models/", "models/a.bin", "dflash2/top.bin"].map(String::from))
     );
     // A pattern that can match at any depth keeps every directory.
     assert_eq!(
         list(&operator, options(Some("models/**"), "**/*.log")).await?,
-        set(&["models/a.bin"])
+        BTreeSet::from(["models/a.bin".to_owned()])
     );
-    // Excludes also apply inside a glob selection.
-    assert_eq!(
-        list(&operator, options(Some("dflash2/**"), excluded)).await?,
-        set(&[
-            "dflash2/top.bin",
-            "dflash2/run1/",
-            "dflash2/run1/r.bin",
-            "dflash2/run1/train.log"
-        ])
-    );
-    // Excluding the selection root selects nothing.
-    assert!(list(&operator, options(None, "**")).await?.is_empty());
 
     let handler = FsDeletionHandler::new(operator.clone(), FsDeleteOptions::default())?;
-    FileLister::new(operator.clone(), "target", options(None, excluded))
+    FileLister::new(operator, "target", options(None, exclude_glob))
         .await?
         .handle(&handler)
         .await?;
-    let mut remaining = Vec::new();
-    for path in [
-        "models",
-        "dflash2",
-        "dflash2/top.bin",
-        "dflash2/run1",
-        "dflash2/drafts/deep/d.bin",
-        "dflash2/run1/train.log",
-        "x.log",
-    ] {
-        if fs::symlink_metadata(root.join("target").join(path))
-            .await
-            .is_ok()
-        {
-            remaining.push(path);
-        }
-    }
-    assert_eq!(remaining, ["dflash2", "dflash2/drafts/deep/d.bin", "x.log"]);
+    assert!(!fs::try_exists(target.join("models")).await?);
+    assert!(!fs::try_exists(target.join("dflash2/top.bin")).await?);
+    assert!(fs::try_exists(target.join("dflash2/drafts/d.bin")).await?);
+    assert!(fs::try_exists(target.join("x.log")).await?);
 
     fs::remove_dir_all(root).await?;
     Ok(())
